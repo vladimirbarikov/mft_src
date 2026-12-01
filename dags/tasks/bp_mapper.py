@@ -19,8 +19,9 @@ Key Features:
     - Independent from MFT mapper (no circular imports)
 
 Configuration Source:
-    This module uses constants from columns_config.py:
-        - BP_JUNCTION_REQUIRED: Required columns for BP junction table
+    This module is self-contained: no constants from columns_config.py
+    are used (junction record assembly happens in bp_dag.py transform
+    phase and bp_loader.py).
 
 Architecture:
     The module follows a caching-first approach:
@@ -83,7 +84,7 @@ ARCHITECTURE NOTES:
 
 Dependencies:
     - SQLAlchemy 1.4.54+ for ORM and database abstraction
-    - PostgreSQL 12+ as the source database for ID lookups
+    - PostgreSQL 13+ as the source database for ID lookups
 
 Performance Considerations:
     - Lazy loading: Mappings are loaded on first use
@@ -106,7 +107,7 @@ Create mapper (after core entity tables are loaded)
 Standard text-to-ID mapping
     - breakpoint_id = mapper.get_breakpoint_id('BP-2026-001')
     - part_id = mapper.get_part_id_by_number('ABC-123')
-    - model_id = mapper.get_model_id_by_code('jolion')
+    - model_ids = mapper.get_model_ids_by_bom_product('a01g-r-bom')
 
 Composite key mapping for packaging
     - box_id = mapper.get_box_id_by_dimensions('returnable', 400, 300, 200)
@@ -170,11 +171,11 @@ Comparison with MFT Mapper:
     | Complexity          | Low                         | Low (same as MFT)            |
     | Entity types        | MFT entities                | BP entities                  |
 
-Version: 1.0.0
-Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 12+
+Version: 1.1.0
+Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-11
-Last Modified: 2026-08-11
+Last Modified: 2026-11-26
 License: MIT
 Status: Development
 """
@@ -185,6 +186,7 @@ import os
 from typing import Any, Optional, Union
 
 # Third-party imports
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.exc import SQLAlchemyError
@@ -198,12 +200,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 # Local imports
 from config import get_logger
-from config.columns_config import BP_JUNCTION_REQUIRED
 from dags.tasks.connector import connect_to_database
 from database.database import (
     SupplierData, PartData, BoxData, PalletData,
     ConfigurationData, ModelData, WorkshopData, LineData,
-    BreakpointData
+    BreakpointData, BatchData, BatchToVehicle
 )
 
 # Logger setup
@@ -217,14 +218,13 @@ class BPObjectMapper:
     Provides unified interface for mapping text values and composite keys to
     database IDs with intelligent caching.
 
-    CRITICAL: This mapper ONLY processes junction table fields:
-        - part_no_before → old_part_id
-        - part_no_after → new_part_id  
-        - bp_no → breakpoint_id
-        - bom_product → model_id
-
-    All other part attributes (supplier, packaging, line, workshop, localization)
-    are processed separately by PART_BEFORE_COLS and PART_AFTER_COLS.
+    Model resolution rule (2026-11-26):
+        - A breakpoint affects ALL models of its batch: resolution prefers
+          batch_to_vehicle (via batch_code extracted from batch_plan) and
+          falls back to all models with the breakpoint's bom_product_code
+          while the batch tables are not yet populated
+        - One BOM can map to several model_code (e.g. two Jolion variants);
+          the loader applies each change to every resolved model_id
 
     Provides unified interface for mapping text values and composite keys to
     database IDs with intelligent caching.
@@ -691,6 +691,132 @@ class BPObjectMapper:
         """
         return self.get_id('model_code', model_code)
 
+    def get_model_ids_by_bom_product(self, bom_product_code: str) -> list[str]:
+        """
+        Get ALL model_ids for a bom_product_code.
+
+        bom_product_code is not unique in model_data (one BOM can map to
+        several model_code, e.g. two Jolion variants for 'a01g-r-bom'),
+        so the complete list is returned; the loader applies each change
+        to every resolved model.
+
+        Args:
+            bom_product_code: BOM product code (e.g., 'a01g-r-bom')
+
+        Returns:
+            List of model_ids (empty if none found)
+        """
+        if not bom_product_code:
+            return []
+
+        cache_key = "ModelData_bom_product_code"
+        if cache_key not in self._cached_mappings:
+            self._load_bom_product_mapping(cache_key)
+
+        return list(self._cached_mappings[cache_key].get(str(bom_product_code), []))
+
+    def _load_bom_product_mapping(self, cache_key: str):
+        """
+        Load bom_product_code -> [model_id, ...] mapping.
+
+        Separate loader is required because bom_product_code is not unique:
+        values are LISTS of model_ids.
+
+        Args:
+            cache_key: Key to store the mapping in cache
+        """
+        try:
+            query = self.session.query(
+                ModelData.bom_product_code,
+                ModelData.model_id
+            ).all()
+
+            mapping: dict[str, list] = {}
+            for bom_code, model_id in query:
+                if bom_code is not None:
+                    mapping.setdefault(str(bom_code), []).append(model_id)
+
+            self._cached_mappings[cache_key] = mapping
+            logger.info(
+                "Loaded mapping %s: %d entries",
+                cache_key, len(mapping)
+            )
+
+        except SQLAlchemyError as e:
+            logger.error(
+                "Database error loading mapping for %s: %s",
+                cache_key, e
+            )
+            self._cached_mappings[cache_key] = {}
+        except Exception as unexpected_error:
+            logger.error(
+                "Unexpected error loading mapping for %s: %s",
+                cache_key, unexpected_error
+            )
+            self._cached_mappings[cache_key] = {}
+
+    def get_model_ids_by_batch(
+            self,
+            batch_code: str,
+            configuration: Optional[str] = None
+        ) -> list[str]:
+        """
+        Get model_ids linked to a batch via batch_to_vehicle.
+
+        Used for batch-based model resolution. batch_data/batch_to_vehicle
+        are populated by the ProductionPlan fill algorithm; while they are
+        empty, returns [] and the loader falls back to bom_product_code
+        resolution.
+
+        Args:
+            batch_code: Batch code (e.g., 'RAR' from batch_plan 'RAR2022')
+            configuration: Configuration name for filtering (optional)
+
+        Returns:
+            List of distinct model_ids (empty if batch tables are not
+            populated or nothing matches)
+        """
+        if not batch_code:
+            return []
+
+        cache_key = f"BatchData_{batch_code}_{configuration or 'any'}"
+        if cache_key in self._cached_mappings:
+            return list(self._cached_mappings[cache_key])
+
+        try:
+            # NOTE: select() style instead of legacy session.query() chaining:
+            # Pylance (reportOptionalCall) misinterprets Query join/filter
+            # chains under SQLAlchemy 1.4; select() is also forward-compatible
+            # with the future SQLAlchemy 2.0 migration
+            stmt = (
+                select(BatchToVehicle.model_id)
+                .join(BatchData, BatchToVehicle.batch_id == BatchData.batch_id)
+                .where(BatchData.batch_code == batch_code)
+            )
+
+            if configuration:
+                stmt = stmt.join(
+                    ConfigurationData,
+                    BatchToVehicle.configuration_id == ConfigurationData.configuration_id
+                ).where(ConfigurationData.configuration == configuration)
+
+            model_ids = list(set(self.session.execute(stmt).scalars().all()))
+
+            self._cached_mappings[cache_key] = model_ids
+            logger.info(
+                "Loaded batch mapping %s: %d model(s)",
+                cache_key, len(model_ids)
+            )
+            return list(model_ids)
+
+        except SQLAlchemyError as e:
+            logger.error(
+                "Database error loading batch mapping for %s: %s",
+                cache_key, e
+            )
+            self._cached_mappings[cache_key] = []
+            return []
+
     def get_supplier_id_by_name(self, supplier_name: str) -> Optional[str]:
         """
         Get supplier_id from supplier_name.
@@ -847,152 +973,6 @@ class BPObjectMapper:
             self._load_mapping(LineData, 'line_code', 'line_id', cache_key)
         return self._cached_mappings[cache_key]
 
-    # ========== JUNCTION MAPPING METHODS ==========
-    def map_breakpoint_records(
-        self,
-        bp_df,
-        junction_type: str = 'part_to_breakpoint'
-    ) -> list[dict[str, Any]]:
-        """
-        Map breakpoint junction records to database IDs.
-    
-        NOTE: This only maps the junction table fields (part_no_before, part_no_after,
-        bp_no, bom_product). All other fields are handled by the loader.
-        
-        Args:
-            bp_df: Polars DataFrame with breakpoint junction data
-            junction_type: Type of junction table to map (default: 'part_to_breakpoint')
-                
-        Returns:
-            List of dicts with database IDs ready for insertion
-            Each dict contains: breakpoint_id, model_id, old_part_id, new_part_id
-        
-        Examples:
-            >>> records = mapper.map_breakpoint_records(df)
-        """
-        logger.info(
-            "Mapping breakpoint junction records for: %s",
-            junction_type
-        )
-
-        if junction_type != 'part_to_breakpoint':
-            logger.error(
-                "Unknown junction type: %s. Only 'part_to_breakpoint' is supported.",
-                junction_type
-            )
-            return []
-
-        try:
-            records = bp_df.to_dicts()
-        except (ValueError, TypeError, AttributeError) as e:
-            logger.error("Error converting DataFrame to dicts: %s", e)
-            return []
-
-        except Exception as unexpected_error:
-            logger.error(
-                "Unexpected error converting DataFrame: %s",
-                unexpected_error
-            )
-            return []
-
-        mapped_records = []
-        skipped = 0
-
-        for record in records:
-            try:
-                mapped_record = self._map_breakpoint_record(record)
-                if mapped_record:
-                    mapped_records.append(mapped_record)
-                else:
-                    skipped += 1
-            except Exception as unexpected_error:
-                logger.error(
-                    "Unexpected error in handler for record %s: %s",
-                    record, unexpected_error
-                )
-                skipped += 1
-
-        # Logging statistics
-        logger.info(
-            "Breakpoint junction mapping completed: total=%d, mapped=%d, skipped=%d",
-            len(records), len(mapped_records), skipped
-        )
-
-        # Debug information
-        if mapped_records:
-            sample_size = min(5, len(mapped_records))
-            sample = mapped_records[:sample_size]
-            logger.debug("First %d mapped records: %s", sample_size, sample)
-
-        return mapped_records
-
-    def _map_breakpoint_record(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """
-        Map a single breakpoint junction record.
-        
-        Args:
-            record: Dict with part_no_before, part_no_after, bp_no, bom_product only
-        
-        Returns:
-            Dict with breakpoint_id, model_id, old_part_id, new_part_id only
-        """
-        try:
-            # Validate only required columns
-            required_cols = BP_JUNCTION_REQUIRED['part_to_breakpoint']
-            for col in required_cols:
-                if col not in record:
-                    logger.debug("Missing required column '%s' in breakpoint record", col)
-                    return None
-
-            # Get breakpoint_id
-            breakpoint_id = self.get_breakpoint_id(record['bp_no'])
-            if not breakpoint_id:
-                logger.warning("No breakpoint_id found for bp_no: %s", record['bp_no'])
-                return None
-
-            # Get model_id
-            model_id = self.get_model_id_by_code(record['bom_product'])
-            if not model_id:
-                logger.warning("No model_id found for bom_product: %s", record['bom_product'])
-                return None
-
-            # Get old_part_id
-            old_part_id = None
-            if record.get('part_no_before'):
-                old_part_id = self.get_part_id_by_number(record['part_no_before'])
-                if not old_part_id:
-                    logger.warning("No part_id found for part_no_before: %s", record['part_no_before'])
-
-            # Get new_part_id
-            new_part_id = None
-            if record.get('part_no_after'):
-                new_part_id = self.get_part_id_by_number(record['part_no_after'])
-                if not new_part_id:
-                    logger.warning("No part_id found for part_no_after: %s", record['part_no_after'])
-
-            # Return only 4 fields
-            return {
-                'breakpoint_id': breakpoint_id,
-                'model_id': model_id,
-                'old_part_id': old_part_id,
-                'new_part_id': new_part_id
-            }
-
-        except KeyError as e:
-            logger.error("Missing expected key in breakpoint record: %s", e)
-            return None
-        except ValueError as e:
-            logger.error("Invalid value in breakpoint record: %s", e)
-            return None
-        except TypeError as e:
-            logger.error("Wrong data type in breakpoint record: %s", e)
-            return None
-        except AttributeError as e:
-            logger.error("Missing attribute in breakpoint record: %s", e)
-            return None
-        except Exception as unexpected_error:
-            logger.error("Unexpected error mapping breakpoint record: %s", unexpected_error)
-            return None
 
     # ========== CACHE MANAGEMENT ==========
     def log_mapping_statistics(self) -> int:
