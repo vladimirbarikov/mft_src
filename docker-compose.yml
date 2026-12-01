@@ -116,7 +116,10 @@ x-api-common:
       AIRFLOW_API_URL: http://airflow-apiserver:8080
       AIRFLOW_USER: ${AIRFLOW_USER:-admin}
       AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
-      DAG_ID: mft_etl_pipeline
+      # DAG IDs: each upload-API reads its own variable
+      # (mft-upload-api -> MFT_DAG_ID, bp-upload-api -> BP_DAG_ID)
+      MFT_DAG_ID: mft_etl_pipeline
+      BP_DAG_ID: bp_etl_pipeline
       # ClamAV settings
       CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
@@ -527,6 +530,15 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+    # Memory/CPU limits: protect the host (WSL) from a runaway scheduler
+    deploy:
+      resources:
+        limits:
+          memory: ${AIRFLOW_SCHEDULER_MEM_LIMIT:-1G}
+          cpus: '0.5'
+        reservations:
+          memory: ${AIRFLOW_SCHEDULER_MEM_RESERVATION:-512M}
+          cpus: '0.25'
 
   airflow-dag-processor:
     <<: *airflow-common
@@ -543,6 +555,15 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+    # Memory/CPU limits: DAG parsing can spike RAM on large DAG files
+    deploy:
+      resources:
+        limits:
+          memory: ${AIRFLOW_DAG_PROCESSOR_MEM_LIMIT:-1G}
+          cpus: '0.5'
+        reservations:
+          memory: ${AIRFLOW_DAG_PROCESSOR_MEM_RESERVATION:-512M}
+          cpus: '0.25'
 
   airflow-worker:
     <<: *airflow-common
@@ -564,6 +585,16 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+    # Memory/CPU limits: worker executes ETL tasks (Excel -> polars/pandas)
+    # and is the heaviest Airflow service; cap it so it cannot exhaust the VM
+    deploy:
+      resources:
+        limits:
+          memory: ${AIRFLOW_WORKER_MEM_LIMIT:-2G}
+          cpus: '1'
+        reservations:
+          memory: ${AIRFLOW_WORKER_MEM_RESERVATION:-1G}
+          cpus: '0.5'
 
   airflow-triggerer:
     <<: *airflow-common
@@ -775,6 +806,33 @@ services:
       retries: 3
       start_period: 10s
 
+  bp-upload-api:
+    <<: *api-common
+    container_name: bp_upload_api
+    environment:
+      <<: *api-env
+      FLASK_PORT: ${BP_UPLOAD_API_PORT:-5005}
+      AIRFLOW_AUTH_METHOD: jwt
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-change-me-in-production}
+    command: python /app/endpoints/bp_upload_api.py
+    ports:
+      - "5005:5005"
+    depends_on:
+      clamav:
+        condition: service_healthy
+      airflow-apiserver:
+        condition: service_healthy
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5005/api/bp/upload/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   clamav:
     image: clamav/clamav:1.5.1
     container_name: clamav
@@ -845,7 +903,6 @@ services:
         reservations:
           memory: 512M
           cpus: '0.25'
-
 networks:
   mft_airflow_network:
     driver: bridge
