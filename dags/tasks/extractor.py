@@ -38,11 +38,11 @@ Dependencies:
     - Apache Airflow 2.8.0+ (optional) for workflow integration
     - Python 3.12.3+ for type hints and modern features
 
-Version: 2.0.0
+Version: 2.1.0
 Compatibility: Python 3.14.4+, Polars 1.32.3, OpenPyXL 3.1.5+
 Maintainer: PLD Engineering Center
 Created: 2025-10-20
-Last Modified: 2026-07-27
+Last Modified: 2026-11-27
 License: MIT
 Status: Production Ready
 """
@@ -68,7 +68,7 @@ from config import get_logger
 logger = get_logger(__name__)
 
 
-def create_main_df(file_content: bytes) -> pl.DataFrame:
+def create_main_df(file_content: bytes, sheet_name: str) -> pl.DataFrame:
     """
     Create Polars DataFrame from Excel file content in memory (bytes).
 
@@ -76,24 +76,31 @@ def create_main_df(file_content: bytes) -> pl.DataFrame:
     This function is used in streaming upload mode where files are
     processed entirely in memory.
 
+    Only the specified worksheet is read: each pipeline (MFT / BP) works
+    with its own fixed sheet ('mft' / 'breakpoint'), matching the sheet
+    validation in the upload APIs.
+
     Args:
         file_content (bytes): Raw Excel file content as bytes
+        sheet_name (str): Name of the worksheet to read
+            (e.g. 'mft', 'breakpoint')
 
     Returns:
         pl.DataFrame: DataFrame with Excel data
 
     Raises:
         ValueError: If file_content is empty or invalid
-        pl.exceptions.ComputeError: If Excel processing fails
+        pl.exceptions.ComputeError: If Excel processing fails or the
+            specified sheet does not exist
 
     Example:
         >>> # From uploaded file
         >>> content = await file.read()
-        >>> df = create_main_df(content)
+        >>> df = create_main_df(content, sheet_name='mft')
 
         >>> # From base64 decoded content
         >>> content = base64.b64decode(encoded_data)
-        >>> df = create_main_df(content)
+        >>> df = create_main_df(content, sheet_name='breakpoint')
     """
     if not file_content:
         raise ValueError("File content is empty or None")
@@ -101,6 +108,7 @@ def create_main_df(file_content: bytes) -> pl.DataFrame:
     try:
         main_df = pl.read_excel(
             io.BytesIO(file_content),
+            sheet_name=sheet_name,
             engine='openpyxl'
         )
 
@@ -114,9 +122,10 @@ def create_main_df(file_content: bytes) -> pl.DataFrame:
 
     logger.info("=" * 60)
     logger.info(
-        "Successfully created main dataframe from memory.\n"
+        "Successfully created main dataframe from memory (sheet '%s').\n"
         "Shape: %d rows, %d columns\n"
         "Columns: %s",
+        sheet_name,
         main_df.height,
         main_df.width,
         ', '.join(main_df.columns),
@@ -145,7 +154,7 @@ def create_specialized_df(
         ValueError: If required columns are missing
 
     Example:
-        >>> main_df = create_main_df(file_content)
+        >>> main_df = create_main_df(file_content, sheet_name='mft')
         >>> supplier_columns = ['supplier_name', 'supplier_code', 'country']
         >>> supplier_df = create_specialized_df(main_df, supplier_columns)
     """
