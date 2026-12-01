@@ -25,7 +25,14 @@ Key Features:
     - Automatic creation of missing entities (suppliers, lines, workshops, boxes, pallets)
     - Comprehensive error handling with rollback and logging
     - Integration with BPObjectMapper for ID resolution and entity creation
+    - part_to_breakpoint records include configuration_id (composite PK member)
+      and payload from parts-before (interchangeable, production_part_disposal,
+      stock_3029, supplier_id, line_id)
     - Transaction-safe loading with per-breakpoint commit points
+    - Model resolution: batch_code (leading letters of batch_plan) via
+      batch_to_vehicle when populated, otherwise all models with the
+      breakpoint's bom_product_code; each change is applied to EVERY
+      resolved model (one part_to_model / part_to_breakpoint per model)
 
 Loading Architecture:
     Phase 1: Load breakpoint_data
@@ -33,7 +40,10 @@ Loading Architecture:
         - Returns existing or new breakpoint_id
 
     Phase 2: Process part changes for each breakpoint
-        For each change record in the breakpoint:
+        Target models are resolved once per breakpoint (batch_code from
+        batch_plan via batch_to_vehicle; fallback: all models with the
+        breakpoint's bom_product_code). For each change record and EACH
+        resolved model:
             1. Determine action type based on presence of before/after data
             2. Execute business logic for the action
             3. Create part_to_breakpoint junction record
@@ -50,7 +60,7 @@ Action Type Logic:
     DELETE (new_part_id NULL, old_part_id NOT NULL):
         - Find existing part
         - Deactivate PartToModel (is_active = False) for specific model only
-        - Set deactivated_at and deactivated_by_breakpoint_id
+        - Set deactivated_by_breakpoint_id (deactivation date is derived from breakpoint_data.breakpoint_date)
         - Create part_to_breakpoint (new_part_id = NULL, old_part_id)
         - Relationships remain unchanged
 
@@ -107,7 +117,7 @@ Error Handling:
 Dependencies:
     - SQLAlchemy 1.4.54+: Database ORM and connection management
     - Polars: DataFrame operations and data manipulation
-    - PostgreSQL 12+: Target database with full constraint support
+    - PostgreSQL 13+: Target database with full constraint support
     - bp_mapper.py: ID resolution and entity creation service
     - config.columns_config: BP pipeline configuration constants
 
@@ -159,10 +169,10 @@ Logging:
     - ERROR level: Failed breakpoints with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.0.0
-Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 12+
+Version: 1.4.0
+Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-08-11
-Last Modified: 2026-11-04
+Last Modified: 2026-12-01
 License: MIT
 Status: Development
 """
@@ -170,6 +180,7 @@ Status: Development
 from pathlib import Path
 import sys
 import os
+import re
 from datetime import datetime
 from typing import Any, Callable, Optional, Dict, List, Type, Tuple
 import traceback
@@ -200,10 +211,11 @@ from dags.tasks.bp_mapper import BPObjectMapper, create_bp_mapper
 from dags.tasks.change_classifier import ChangeClassifier
 from database.database import (
     # Entity tables
-    SupplierData, PartData, BoxData, PalletData, ModelData,
-    ConfigurationData, WorkshopData, LineData, BreakpointData,
+    SupplierData, PartData, BoxData, PalletData,
+    ConfigurationData, WorkshopData, LineData, BreakpointData, ColorData,
     # Junction tables
     PartToBox, BoxToPallet, PartToModel, PartToLine, PartToBreakpoint,
+    PartToColor,
 )
 
 # Logger setup
@@ -286,7 +298,8 @@ def _insert_without_returning(
     connection,
     model_class: Type,
     values: Dict[str, Any],
-    conflict_cols: List[str]
+    conflict_cols: List[str],
+    conflict_where: Optional[str] = None
 ) -> bool:
     """
     Execute INSERT without RETURNING (for junction tables).
@@ -296,6 +309,8 @@ def _insert_without_returning(
         model_class: SQLAlchemy model class
         values: Dict with values to insert
         conflict_cols: Columns to use for ON CONFLICT DO NOTHING
+        conflict_where: Optional WHERE condition matching a partial unique
+                        index (e.g. 'old_part_id IS NULL')
 
     Returns:
         True if successful, False otherwise
@@ -304,7 +319,13 @@ def _insert_without_returning(
         stmt = pg_insert(model_class.__table__).values([values])
 
         if conflict_cols:
-            stmt = stmt.on_conflict_do_nothing(index_elements=conflict_cols)
+            if conflict_where is not None:
+                stmt = stmt.on_conflict_do_nothing(
+                    index_elements=conflict_cols,
+                    index_where=text(conflict_where)
+                )
+            else:
+                stmt = stmt.on_conflict_do_nothing(index_elements=conflict_cols)
 
         connection.execute(stmt)
         return True
@@ -454,6 +475,7 @@ class EntityService:
         self._breakpoint_cache: Dict[str, str] = {}
         self._model_cache: Dict[str, str] = {}
         self._configuration_cache: Dict[str, str] = {}
+        self._color_cache: Dict[str, str] = {}
 
     # READ METHODS (ID retrieval via mapper, no creation)
     def get_part_id(self, part_number: str) -> Optional[str]:
@@ -470,49 +492,89 @@ class EntityService:
             return None
         return self.mapper.get_part_id_by_number(part_number)
 
-    # ENSURE METHODS (check via mapper + direct query if needed)
-    def ensure_model(self, model_code: str) -> Optional[str]:
+    def resolve_model_ids(
+        self,
+        bom_product_code: str,
+        batch_code: Optional[str] = None,
+        configuration: Optional[str] = None,
+    ) -> List[str]:
         """
-        Check model existence and return model_id.
+        Resolve the set of model_ids affected by a breakpoint.
 
-        First checks via mapper (cache), if not found - performs direct DB query.
-        Models must be pre-loaded via MFT pipeline.
+        Resolution strategy (2026-11-26):
+            1. If batch_code is given and batch_data/batch_to_vehicle are
+               populated (by the ProductionPlan fill algorithm), models are
+               resolved via batch_to_vehicle (filtered by configuration).
+            2. Otherwise (batch tables are empty), all models with the
+               given bom_product_code are used: one BOM can map to several
+               model_code, and the change applies to ALL of them.
 
         Args:
-            model_code: Model code to look up
+            bom_product_code: BOM product code from the junction record
+            batch_code: Batch code (leading letters of batch_plan), optional
+            configuration: Configuration name for batch filtering, optional
 
         Returns:
-            model_id or None
+            List of model_ids (empty if nothing was resolved)
         """
-        if not model_code:
-            return None
+        if not bom_product_code or bom_product_code == 'no data':
+            return []
 
-        if model_code in self._model_cache:
-            return self._model_cache[model_code]
+        # Batch-based resolution (activates once batch tables are populated)
+        if batch_code:
+            model_ids = self.mapper.get_model_ids_by_batch(batch_code, configuration)
+            if model_ids:
+                logger.info(
+                    "Resolved %d model(s) via batch %s: %s",
+                    len(model_ids), batch_code, model_ids
+                )
+                return model_ids
 
-        # First check via mapper (cache)
-        model_id = self.mapper.get_model_id_by_code(model_code)
-        if model_id:
-            self._model_cache[model_code] = model_id
-            logger.debug("Model found via mapper: %s -> %s", model_code, model_id)
-            return model_id
-
-        # If not found in mapper cache - perform direct query
-        try:
-            stmt = select(ModelData.model_id).where(
-                ModelData.model_code == model_code
+        # Fallback: all models with this bom_product_code
+        model_ids = self.mapper.get_model_ids_by_bom_product(bom_product_code)
+        if model_ids:
+            logger.info(
+                "Resolved %d model(s) via bom_product_code %s: %s",
+                len(model_ids), bom_product_code, model_ids
             )
-            result = self.connection.execute(stmt).scalar_one_or_none()
-            if result:
-                self._model_cache[model_code] = result
-                logger.debug("Model found via direct query: %s -> %s", model_code, result)
-                return result
-            else:
-                logger.error("Model not found: %s", model_code)
-                return None
+        else:
+            logger.error(
+                "No models resolved for bom_product_code: %s",
+                bom_product_code
+            )
+        return model_ids
+
+    def resolve_model_configurations(self, model_id: str) -> List[str]:
+        """
+        Resolve configuration values used by the given model.
+
+        Returns distinct configuration values (excluding 'no data') from
+        ACTIVE part_to_model rows of the model. Used to expand change
+        records with 'no data' configuration: such a change applies to
+        every configuration the model is actually produced in.
+
+        Args:
+            model_id: Model ID
+
+        Returns:
+            List of configuration values (empty if model has no active parts)
+        """
+        try:
+            stmt = text("""
+                SELECT DISTINCT c.configuration
+                FROM part_to_model ptm
+                JOIN configuration_data c ON c.configuration_id = ptm.configuration_id
+                WHERE ptm.model_id = :model_id
+                  AND ptm.is_active = True
+                  AND c.configuration <> 'no data'
+                ORDER BY c.configuration
+            """)
+            rows = self.connection.execute(stmt, {'model_id': model_id})
+            return [row[0] for row in rows]
+
         except SQLAlchemyError as e:
-            logger.error("Error checking model %s: %s", model_code, e)
-            return None
+            logger.error("Error resolving configurations for model %s: %s", model_id, e)
+            return []
 
     def ensure_configuration(self, configuration: str) -> Optional[str]:
         """
@@ -556,6 +618,65 @@ class EntityService:
             logger.error("Error checking configuration %s: %s", configuration, e)
             return None
 
+    def ensure_color(
+        self,
+        color_code: str,
+        color_name: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Create or retrieve color_id.
+
+        Lookup by color_code; if not found, a new color is created.
+        color_code and color_name are both unique in color_data.
+
+        Args:
+            color_code: Color code
+            color_name: Color name (stored when creating, optional)
+
+        Returns:
+            color_id or None
+        """
+        if not color_code or color_code == 'no data':
+            return None
+
+        if color_code in self._color_cache:
+            return self._color_cache[color_code]
+
+        try:
+            stmt = select(ColorData.color_id).where(
+                ColorData.color_code == color_code
+            )
+            result = self.connection.execute(stmt).scalar_one_or_none()
+            if result:
+                self._color_cache[color_code] = result
+                logger.debug("Color found: %s -> %s", color_code, result)
+                return result
+
+            # If not found - create new (WRITE)
+            values: Dict[str, Any] = {'color_code': color_code}
+            if color_name:
+                values['color_name'] = color_name
+
+            result = _insert_with_returning(
+                self.connection,
+                ColorData,
+                values,
+                ColorData.color_id,
+                ['color_code']
+            )
+
+            if result:
+                self._color_cache[color_code] = result
+                logger.debug("Created color: %s -> %s", color_code, result)
+                return result
+
+            logger.warning("Failed to create/find color: %s", color_code)
+            return None
+
+        except SQLAlchemyError as e:
+            logger.error("Error ensuring color %s: %s", color_code, e)
+            return None
+
     def ensure_supplier(self, name: str, localization: str = 'no data') -> Optional[str]:
         """
         Create or retrieve supplier_id.
@@ -569,7 +690,7 @@ class EntityService:
         Returns:
             supplier_id or None
         """
-        if not name:
+        if not name or name == 'no data':
             return None
 
         cache_key = f"{name}|{localization}"
@@ -609,19 +730,23 @@ class EntityService:
             logger.error("Error ensuring supplier %s: %s", name, e)
             return None
 
-    def ensure_workshop(self, code: str) -> Optional[str]:
+    def ensure_workshop(self, code: str, name: Optional[str] = None) -> Optional[str]:
         """
         Create or retrieve workshop_id.
 
         First checks via mapper (READ-ONLY), if not found - creates new.
+        workshop_name is NOT NULL in workshop_data, so the name is
+        required when creating a new workshop; lookup by code works
+        without it.
 
         Args:
             code: Workshop code
+            name: Workshop name (required when creating a new workshop)
 
         Returns:
             workshop_id or None
         """
-        if not code:
+        if not code or code == 'no data':
             return None
 
         if code in self._workshop_cache:
@@ -634,8 +759,15 @@ class EntityService:
                 self._workshop_cache[code] = workshop_id
                 return workshop_id
 
-            # If not found - create new (WRITE)
-            values: Dict[str, Any] = {'workshop_code': code}
+            # If not found - create new (WRITE); workshop_name is NOT NULL
+            if not name or name == 'no data':
+                logger.error(
+                    "Cannot create workshop %s: workshop_name is required (NOT NULL)",
+                    code
+                )
+                return None
+
+            values: Dict[str, Any] = {'workshop_code': code, 'workshop_name': name}
 
             result = _insert_with_returning(
                 self.connection,
@@ -657,7 +789,13 @@ class EntityService:
             logger.error("Error ensuring workshop %s: %s", code, e)
             return None
 
-    def ensure_line(self, code: str, name: Optional[str], workshop_code: str) -> Optional[str]:
+    def ensure_line(
+        self,
+        code: str,
+        name: Optional[str],
+        workshop_code: str,
+        workshop_name: Optional[str] = None
+    ) -> Optional[str]:
         """
         Create or retrieve line_id.
 
@@ -667,11 +805,16 @@ class EntityService:
             code: Line code
             name: Line name (optional)
             workshop_code: Workshop code
+            workshop_name: Workshop name (passed to ensure_workshop if the
+                           workshop needs to be created)
 
         Returns:
             line_id or None
         """
         if not code or not workshop_code:
+            return None
+
+        if code == 'no data' or workshop_code == 'no data':
             return None
 
         cache_key = f"{code}|{workshop_code}"
@@ -686,7 +829,7 @@ class EntityService:
                 return line_id
 
             # If not found - create new (WRITE)
-            workshop_id = self.ensure_workshop(workshop_code)
+            workshop_id = self.ensure_workshop(workshop_code, workshop_name)
             if not workshop_id:
                 logger.error("Cannot create line: workshop %s not found", workshop_code)
                 return None
@@ -740,7 +883,7 @@ class EntityService:
         Returns:
             box_id or None
         """
-        if not box_type or not all([length_mm, width_mm, height_mm]):
+        if not box_type or box_type == 'no data' or not all([length_mm, width_mm, height_mm]):
             return None
 
         cache_key = (box_type, length_mm, width_mm, height_mm)
@@ -815,7 +958,7 @@ class EntityService:
         Returns:
             pallet_id or None
         """
-        if not pallet_type or not all([length_mm, width_mm, height_mm]):
+        if not pallet_type or pallet_type == 'no data' or not all([length_mm, width_mm, height_mm]):
             return None
 
         cache_key = (pallet_type, length_mm, width_mm, height_mm)
@@ -872,8 +1015,10 @@ class EntityService:
         change_date: Optional[datetime] = None,
         batch_plan: Optional[str] = None,
         batch_fact: Optional[str] = None,
+        batch_feedback: Optional[str] = None,
         description: Optional[str] = None,
         solution: Optional[str] = None,
+        comments: Optional[str] = None,
         change_domain: Optional[str] = None,
         change_nature: Optional[str] = None,
     ) -> Optional[str]:
@@ -886,8 +1031,10 @@ class EntityService:
             change_date: Change date
             batch_plan: Batch plan
             batch_fact: Batch fact
-            description: Description (from Excel)
-            solution: Solution (from Excel)
+            batch_feedback: Batch feedback
+            description: Description
+            solution: Solution
+            comments: Additional comments
             change_domain: WHAT changed (from classifier)
             change_nature: WHY it changed (from classifier)
 
@@ -931,10 +1078,14 @@ class EntityService:
                 values['batch_plan'] = batch_plan.strip()
             if batch_fact and batch_fact.strip():
                 values['batch_fact'] = batch_fact.strip()
+            if batch_feedback and batch_feedback.strip():
+                values['batch_feedback'] = batch_feedback.strip()
             if description and description.strip():
                 values['description'] = description.strip()
             if solution and solution.strip():
                 values['solution'] = solution.strip()
+            if comments and comments.strip():
+                values['comments'] = comments.strip()
 
             # ===== CLASSIFICATION FIELDS (from ChangeClassifier) =====
             if change_domain:
@@ -975,6 +1126,7 @@ class EntityService:
         part_number: str,
         part_name: Optional[str] = None,
         supplier_id: Optional[str] = None,
+        part_weight_kg: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Get existing part or create new one (version 1).
@@ -985,6 +1137,7 @@ class EntityService:
             part_number: Part number
             part_name: Part name (optional)
             supplier_id: Supplier ID (optional)
+            part_weight_kg: Part weight in kg (optional)
 
         Returns:
             Part info dict with part_id, original_part_id, version_number, is_new
@@ -1025,6 +1178,8 @@ class EntityService:
                 values['part_name'] = part_name
             if supplier_id:
                 values['supplier_id'] = supplier_id
+            if part_weight_kg is not None:
+                values['part_weight_kg'] = part_weight_kg
 
             results = _bulk_insert_with_returning(
                 self.connection,
@@ -1069,6 +1224,7 @@ class EntityService:
         original_part_id: str,
         part_name: Optional[str] = None,
         supplier_id: Optional[str] = None,
+        part_weight_kg: Optional[float] = None,
     ) -> Optional[str]:
         """
         Create a new version of an existing part with locking.
@@ -1078,6 +1234,7 @@ class EntityService:
             original_part_id: Original part ID
             part_name: Part name (optional)
             supplier_id: Supplier ID (optional)
+            part_weight_kg: Part weight in kg (optional)
 
         Returns:
             New part_id or None
@@ -1086,14 +1243,23 @@ class EntityService:
             return None
 
         try:
+            # Lock the version rows first (PostgreSQL forbids FOR UPDATE
+            # in a query with aggregate functions), then read next version
             lock_stmt = text("""
-                SELECT COALESCE(MAX(version_number), 0) + 1
+                SELECT part_id
                 FROM part_data
                 WHERE original_part_id = :original_part_id
                 FOR UPDATE
             """)
+            self.connection.execute(lock_stmt, {'original_part_id': original_part_id})
 
-            result = self.connection.execute(lock_stmt, {'original_part_id': original_part_id})
+            version_stmt = text("""
+                SELECT COALESCE(MAX(version_number), 0) + 1
+                FROM part_data
+                WHERE original_part_id = :original_part_id
+            """)
+
+            result = self.connection.execute(version_stmt, {'original_part_id': original_part_id})
             new_version = result.scalar_one()
 
             if not new_version:
@@ -1108,6 +1274,8 @@ class EntityService:
                 values['part_name'] = part_name
             if supplier_id:
                 values['supplier_id'] = supplier_id
+            if part_weight_kg is not None:
+                values['part_weight_kg'] = part_weight_kg
 
             results = _bulk_insert_with_returning(
                 self.connection,
@@ -1202,7 +1370,6 @@ class EntityService:
             update_stmt = text("""
                 UPDATE part_to_model
                 SET is_active = False,
-                    deactivated_at = NOW(),
                     deactivated_by_breakpoint_id = :breakpoint_id
                 WHERE part_id = :part_id
                   AND model_id = :model_id
@@ -1230,6 +1397,63 @@ class EntityService:
 
         except SQLAlchemyError as e:
             logger.error("Error deactivating part %s for model: %s", part_id, e)
+            return False
+
+    def deactivate_part_if_no_active_models(
+        self,
+        part_id: str,
+        breakpoint_id: str,
+    ) -> bool:
+        """
+        Mark part as deactivated in part_data if no active models remain.
+
+        Sets part_data.deactivated_by_breakpoint_id when the part (version)
+        has no active PartToModel links left. The deactivation date is
+        derived from breakpoint_data.breakpoint_date.
+
+        Args:
+            part_id: Part ID
+            breakpoint_id: Breakpoint ID that triggered deactivation
+
+        Returns:
+            True if check/update succeeded, False on database error
+        """
+        try:
+            check_stmt = text("""
+                SELECT COUNT(*)
+                FROM part_to_model
+                WHERE part_id = :part_id
+                  AND is_active = True
+            """)
+            active_count = self.connection.execute(
+                check_stmt, {'part_id': part_id}
+            ).scalar_one()
+
+            if active_count > 0:
+                logger.debug(
+                    "Part %s still has %d active model(s), part_data left active",
+                    part_id, active_count
+                )
+                return True
+
+            update_stmt = text("""
+                UPDATE part_data
+                SET deactivated_by_breakpoint_id = :breakpoint_id
+                WHERE part_id = :part_id
+                  AND deactivated_by_breakpoint_id IS NULL
+            """)
+            self.connection.execute(update_stmt, {
+                'part_id': part_id,
+                'breakpoint_id': breakpoint_id,
+            })
+            logger.debug(
+                "Deactivated part %s in part_data (no active models, breakpoint %s)",
+                part_id, breakpoint_id
+            )
+            return True
+
+        except SQLAlchemyError as e:
+            logger.error("Error deactivating part %s in part_data: %s", part_id, e)
             return False
 
     def ensure_part_to_box(
@@ -1340,12 +1564,50 @@ class EntityService:
             logger.error("Error creating PartToLine for part %s: %s", part_id, e)
             return False
 
+    def ensure_part_to_color(
+        self,
+        part_id: str,
+        color_id: str,
+    ) -> bool:
+        """
+        Create PartToColor relationship (if not exists).
+
+        Args:
+            part_id: Part ID
+            color_id: Color ID
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            values: Dict[str, Any] = {
+                'part_id': part_id,
+                'color_id': color_id,
+            }
+
+            return _insert_without_returning(
+                self.connection,
+                PartToColor,
+                values,
+                ['part_id', 'color_id']
+            )
+
+        except SQLAlchemyError as e:
+            logger.error("Error creating PartToColor for part %s: %s", part_id, e)
+            return False
+
     def create_part_to_breakpoint(
         self,
         new_part_id: Optional[str],
         old_part_id: Optional[str],
         breakpoint_id: str,
         model_id: str,
+        configuration_id: str,
+        interchangeable: Optional[str] = None,
+        production_part_disposal: Optional[str] = None,
+        stock_3029: Optional[float] = None,
+        supplier_id: Optional[str] = None,
+        line_id: Optional[str] = None,
     ) -> bool:
         """
         Create record in part_to_breakpoint.
@@ -1355,9 +1617,21 @@ class EntityService:
             old_part_id: Old part ID (can be None)
             breakpoint_id: Breakpoint ID
             model_id: Model ID
+            configuration_id: Configuration ID (part of composite PK)
+            interchangeable: Interchangeability info (from parts-before)
+            production_part_disposal: Disposal info (from parts-before)
+            stock_3029: Safety stock quantity (from quantity_parts_in_ss)
+            supplier_id: Supplier ID (optional payload)
+            line_id: Line ID (optional payload)
 
         Returns:
             True if successful, False otherwise
+
+        Note:
+            The ON CONFLICT target is chosen by the NULL pattern of
+            new_part_id/old_part_id and must match one of the three
+            partial unique indexes (uq_ptbkp_add / uq_ptbkp_delete /
+            uq_ptbkp_update) in part_to_breakpoint.
         """
         try:
             values: Dict[str, Any] = {
@@ -1365,13 +1639,41 @@ class EntityService:
                 'old_part_id': old_part_id,
                 'breakpoint_id': breakpoint_id,
                 'model_id': model_id,
+                'configuration_id': configuration_id,
             }
+            if interchangeable is not None:
+                values['interchangeable'] = interchangeable
+            if production_part_disposal is not None:
+                values['production_part_disposal'] = production_part_disposal
+            if stock_3029 is not None:
+                values['stock_3029'] = stock_3029
+            if supplier_id is not None:
+                values['supplier_id'] = supplier_id
+            if line_id is not None:
+                values['line_id'] = line_id
+
+            # Conflict target depends on the NULL pattern of the action
+            # (three partial unique indexes in part_to_breakpoint:
+            # uq_ptbkp_add / uq_ptbkp_delete / uq_ptbkp_update)
+            if new_part_id is None:
+                conflict_cols = ['old_part_id', 'breakpoint_id', 'model_id', 'configuration_id']
+                conflict_where = 'new_part_id IS NULL'
+            elif old_part_id is None:
+                conflict_cols = ['new_part_id', 'breakpoint_id', 'model_id', 'configuration_id']
+                conflict_where = 'old_part_id IS NULL'
+            else:
+                conflict_cols = [
+                    'new_part_id', 'old_part_id', 'breakpoint_id',
+                    'model_id', 'configuration_id'
+                ]
+                conflict_where = 'new_part_id IS NOT NULL AND old_part_id IS NOT NULL'
 
             return _insert_without_returning(
                 self.connection,
                 PartToBreakpoint,
                 values,
-                ['new_part_id', 'old_part_id', 'breakpoint_id', 'model_id']
+                conflict_cols,
+                conflict_where
             )
 
         except SQLAlchemyError as e:
@@ -1418,7 +1720,7 @@ def _create_part_relations(
     prefix: str
 ) -> bool:
     """
-    Create all relationships for a part (PartToBox, BoxToPallet, PartToLine).
+    Create all relationships for a part (PartToBox, BoxToPallet, PartToLine, PartToColor).
     
     Args:
         service: EntityService
@@ -1432,17 +1734,20 @@ def _create_part_relations(
     try:
         # Get parameters from record
         workshop_code = _get_record_value(record, f'workshop_{prefix}')
+        workshop_name = _get_record_value(record, f'workshop_name_{prefix}')
         workcenter_no = _get_record_value(record, f'workcenter_no_{prefix}')
         workcenter_name = _get_record_value(record, f'workcenter_name_{prefix}')
         box_data = _get_record_value(record, f'box_{prefix}')
         pallet_data = _get_record_value(record, f'pallet_{prefix}')
         quantity_per_box = _get_record_value(record, f'quantity_per_box_{prefix}')
         box_per_pallet = _get_record_value(record, f'box_per_pallet_{prefix}')
+        color_code = _get_record_value(record, f'color_code_{prefix}')
+        color_name = _get_record_value(record, f'color_name_{prefix}')
 
         # Create/check Workshop
         workshop_id = None
         if workshop_code:
-            workshop_id = service.ensure_workshop(workshop_code)
+            workshop_id = service.ensure_workshop(workshop_code, workshop_name)
             if not workshop_id:
                 logger.error("Failed to ensure workshop: %s", workshop_code)
                 return False
@@ -1450,7 +1755,7 @@ def _create_part_relations(
         # Create/check Line
         line_id = None
         if workcenter_no and workshop_code:
-            line_id = service.ensure_line(workcenter_no, workcenter_name, workshop_code)
+            line_id = service.ensure_line(workcenter_no, workcenter_name, workshop_code, workshop_name)
             if not line_id:
                 logger.error("Failed to ensure line: %s", workcenter_no)
 
@@ -1488,6 +1793,17 @@ def _create_part_relations(
         if line_id:
             if not service.ensure_part_to_line(part_id, line_id):
                 logger.error("Failed to create PartToLine for part %s", part_id)
+                return False
+
+        # Create/check Color + PartToColor (reference data, same tolerance
+        # as box/pallet: failed ensure_color skips the relation, a failed
+        # junction insert fails the part)
+        if color_code and color_code != 'no data':
+            color_id = service.ensure_color(color_code, color_name)
+            if not color_id:
+                logger.error("Failed to ensure color: %s", color_code)
+            elif not service.ensure_part_to_color(part_id, color_id):
+                logger.error("Failed to create PartToColor for part %s", part_id)
                 return False
 
         return True
@@ -1550,6 +1866,7 @@ def _process_add_action(
             part_number_after,
             part_name_after,
             supplier_id,
+            part_weight_kg=_get_record_value(record, 'part_weight_kg_after'),
         )
         if not part_info:
             logger.error("Failed to create/get part %s", part_number_after)
@@ -1575,8 +1892,23 @@ def _process_add_action(
             logger.error("Failed to activate part %s for model", part_id)
             return False
 
+        # Resolve line_id again (cached, cheap) for part_to_breakpoint payload
+        line_id = None
+        workcenter_no = _get_record_value(record, 'workcenter_no_after')
+        workcenter_name = _get_record_value(record, 'workcenter_name_after')
+        workshop_code = _get_record_value(record, 'workshop_after')
+        workshop_name = _get_record_value(record, 'workshop_name_after')
+        if workcenter_no and workshop_code:
+            line_id = service.ensure_line(
+                workcenter_no, workcenter_name, workshop_code, workshop_name
+            )
+
         # Create record in part_to_breakpoint
-        if not service.create_part_to_breakpoint(part_id, None, breakpoint_id, model_id):
+        if not service.create_part_to_breakpoint(
+            part_id, None, breakpoint_id, model_id, configuration_id,
+            supplier_id=supplier_id,
+            line_id=line_id,
+        ):
             logger.error("Failed to create part_to_breakpoint for ADD")
             return False
 
@@ -1622,6 +1954,8 @@ def _process_delete_action(
     Part is deactivated for the specified model. Relationships remain unchanged.
     """
     part_number_before = _get_record_value(record, 'part_no_before')
+    configuration = _get_record_value(record, 'configuration')
+    supplier_name_before = _get_record_value(record, 'supplier_name_before')
 
     try:
         # Get part_id via mapper
@@ -1630,13 +1964,33 @@ def _process_delete_action(
             logger.error("Part not found: %s", part_number_before)
             return False
 
+        # Get configuration_id (part of composite PK in part_to_breakpoint)
+        configuration_id = service.ensure_configuration(configuration)
+        if not configuration_id:
+            logger.error("Configuration not found: %s", configuration)
+            return False
+
+        # Resolve before-supplier (READ-ONLY lookup, no creation)
+        supplier_id = None
+        if supplier_name_before:
+            supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before)
+
         # Deactivate part for model (only for specified model)
         if not service.deactivate_part_for_model(part_id, model_id, breakpoint_id):
             logger.warning("Failed to deactivate part %s for model (may already be inactive)",
                          part_id)
 
-        # Create record in part_to_breakpoint
-        if not service.create_part_to_breakpoint(None, part_id, breakpoint_id, model_id):
+        # Mark part deactivated in part_data if no active models left
+        service.deactivate_part_if_no_active_models(part_id, breakpoint_id)
+
+        # Create record in part_to_breakpoint (with parts-before payload)
+        if not service.create_part_to_breakpoint(
+            None, part_id, breakpoint_id, model_id, configuration_id,
+            interchangeable=_get_record_value(record, 'interchangeable'),
+            production_part_disposal=_get_record_value(record, 'production_part_disposal'),
+            stock_3029=_get_record_value(record, 'quantity_parts_in_ss'),
+            supplier_id=supplier_id,
+        ):
             logger.error("Failed to create part_to_breakpoint for DELETE")
             return False
 
@@ -1701,7 +2055,20 @@ def _process_update_action(
         stmt = select(PartData.original_part_id).where(PartData.part_id == old_part_id)
         original_part_id = service.connection.execute(stmt).scalar_one_or_none()
         if not original_part_id:
+            # MFT-loaded version-1 parts have NULL original_part_id:
+            # anchor the version group on the old part itself so that
+            # MAX(version_number) in create_new_part_version finds it
             original_part_id = old_part_id
+            normalize_stmt = text("""
+                UPDATE part_data
+                SET original_part_id = :original_part_id
+                WHERE part_id = :old_part_id
+                  AND original_part_id IS NULL
+            """)
+            service.connection.execute(normalize_stmt, {
+                'original_part_id': original_part_id,
+                'old_part_id': old_part_id,
+            })
 
         # Get supplier_id via service (creates if not exists)
         supplier_id = None
@@ -1716,7 +2083,9 @@ def _process_update_action(
             original_part_id,
             part_name_after,
             supplier_id,
+            part_weight_kg=_get_record_value(record, 'part_weight_kg_after'),
         )
+
         if not new_part_id:
             logger.error("Failed to create new version of part %s", part_number_after)
             return False
@@ -1743,8 +2112,29 @@ def _process_update_action(
         if not service.deactivate_part_for_model(old_part_id, model_id, breakpoint_id):
             logger.warning("Failed to deactivate old part %s for model", old_part_id)
 
-        # Create record in part_to_breakpoint
-        if not service.create_part_to_breakpoint(new_part_id, old_part_id, breakpoint_id, model_id):
+        # Mark old version deactivated in part_data if no active models left
+        service.deactivate_part_if_no_active_models(old_part_id, breakpoint_id)
+
+        # Resolve line_id again (cached, cheap) for part_to_breakpoint payload
+        line_id = None
+        workcenter_no = _get_record_value(record, 'workcenter_no_after')
+        workcenter_name = _get_record_value(record, 'workcenter_name_after')
+        workshop_code = _get_record_value(record, 'workshop_after')
+        workshop_name = _get_record_value(record, 'workshop_name_after')
+        if workcenter_no and workshop_code:
+            line_id = service.ensure_line(
+                workcenter_no, workcenter_name, workshop_code, workshop_name
+            )
+
+        # Create record in part_to_breakpoint (with payload)
+        if not service.create_part_to_breakpoint(
+            new_part_id, old_part_id, breakpoint_id, model_id, configuration_id,
+            interchangeable=_get_record_value(record, 'interchangeable'),
+            production_part_disposal=_get_record_value(record, 'production_part_disposal'),
+            stock_3029=_get_record_value(record, 'quantity_parts_in_ss'),
+            supplier_id=supplier_id,
+            line_id=line_id,
+        ):
             logger.error("Failed to create part_to_breakpoint for UPDATE")
             return False
 
@@ -1792,6 +2182,8 @@ def _process_replace_action(
     """
     part_number_before = _get_record_value(record, 'part_no_before')
     part_number_after = _get_record_value(record, 'part_no_after')
+    configuration = _get_record_value(record, 'configuration')
+    supplier_name_before = _get_record_value(record, 'supplier_name_before')
 
     try:
         # STEP 1: DELETE - deactivate old part
@@ -1800,12 +2192,32 @@ def _process_replace_action(
             logger.error("Old part not found: %s", part_number_before)
             return False
 
+        # Get configuration_id (part of composite PK in part_to_breakpoint)
+        configuration_id = service.ensure_configuration(configuration)
+        if not configuration_id:
+            logger.error("Configuration not found: %s", configuration)
+            return False
+
+        # Resolve before-supplier (READ-ONLY lookup, no creation)
+        supplier_id = None
+        if supplier_name_before:
+            supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before)
+
         # Deactivate old part for model
         if not service.deactivate_part_for_model(old_part_id, model_id, breakpoint_id):
             logger.warning("Failed to deactivate old part %s for model", old_part_id)
 
+        # Mark old part deactivated in part_data if no active models left
+        service.deactivate_part_if_no_active_models(old_part_id, breakpoint_id)
+
         # Create record in part_to_breakpoint for DELETE (new_part_id = NULL)
-        if not service.create_part_to_breakpoint(None, old_part_id, breakpoint_id, model_id):
+        if not service.create_part_to_breakpoint(
+            None, old_part_id, breakpoint_id, model_id, configuration_id,
+            interchangeable=_get_record_value(record, 'interchangeable'),
+            production_part_disposal=_get_record_value(record, 'production_part_disposal'),
+            stock_3029=_get_record_value(record, 'quantity_parts_in_ss'),
+            supplier_id=supplier_id,
+        ):
             logger.error("Failed to create part_to_breakpoint for DELETE (REPLACE)")
             return False
 
@@ -1915,8 +2327,10 @@ def _process_single_breakpoint(
                 change_date=breakpoint_record.get('change_date'),
                 batch_plan=breakpoint_record.get('batch_plan'),
                 batch_fact=breakpoint_record.get('batch_fact'),
+                batch_feedback=breakpoint_record.get('batch_feedback'),
                 description=breakpoint_record.get('description'),
                 solution=breakpoint_record.get('solution'),
+                comments=breakpoint_record.get('comments'),
                 change_domain=domain,
                 change_nature=nature,
             )
@@ -1926,22 +2340,39 @@ def _process_single_breakpoint(
 
             result['breakpoint_id'] = breakpoint_id
 
-            # Get model_code from records
-            model_code = None
+            # Resolve target models (1 breakpoint = 1 BOM, N models)
+            bom_product_code = None
+            configuration = None
             for rec in change_records:
-                if rec.get('bom_product'):
-                    model_code = rec['bom_product']
-                    break
+                if not bom_product_code and rec.get('bom_product_code'):
+                    bom_product_code = rec['bom_product_code']
+                if not configuration and rec.get('configuration') != 'no data':
+                    configuration = rec.get('configuration')
 
-            if not model_code:
-                raise ValueError(f"No bom_product found for breakpoint {breakpoint_number}")
+            if not bom_product_code:
+                raise ValueError(f"No bom_product_code found for breakpoint {breakpoint_number}")
 
-            model_id = service.ensure_model(model_code)
-            if not model_id:
-                raise RuntimeError(f"Model not found: {model_code}")
+            # Extract batch_code from batch_plan (leading letters: 'RAR2022' -> 'RAR')
+            batch_code = None
+            batch_plan = breakpoint_record.get('batch_plan')
+            if batch_plan:
+                match = re.match(r'^([A-Za-z]+)', str(batch_plan).strip())
+                if match:
+                    batch_code = match.group(1).upper()
+
+            model_ids = service.resolve_model_ids(
+                bom_product_code, batch_code, configuration
+            )
+            if not model_ids:
+                raise RuntimeError(
+                    f"No models resolved for bom_product_code={bom_product_code}, "
+                    f"batch_code={batch_code}"
+                )
 
             # Process each change record
             for record in change_records:
+                record_configuration = record.get('configuration')
+
                 action = _determine_action_type(record)
 
                 if action == 'UNKNOWN':
@@ -1951,21 +2382,49 @@ def _process_single_breakpoint(
                 if not _validate_action_fields(record, action):
                     raise ValueError(f"Action {action} has missing required fields for record: {record}")
 
-                success = False
-                if action == BP_ACTION_TYPES['ADD']:
-                    success = _process_add_action(record, service, breakpoint_id, model_id)
-                elif action == BP_ACTION_TYPES['DELETE']:
-                    success = _process_delete_action(record, service, breakpoint_id, model_id)
-                elif action == BP_ACTION_TYPES['UPDATE']:
-                    success = _process_update_action(record, service, breakpoint_id, model_id)
-                elif action == BP_ACTION_TYPES['REPLACE']:
-                    success = _process_replace_action(record, service, breakpoint_id, model_id)
+                # Apply the change to EVERY resolved model (a batch can cover several model_code)
+                for model_id in model_ids:
+                    # Resolve target configurations for this model:
+                    # explicit value -> that configuration only;
+                    # missing/'no data' -> all configurations of the model (variant B-2)
+                    if record_configuration and record_configuration != 'no data':
+                        configurations = [record_configuration]
+                    else:
+                        configurations = service.resolve_model_configurations(model_id)
+                        if not configurations:
+                            raise RuntimeError(
+                                f"No configurations resolved for model_id={model_id} "
+                                f"(record with 'no data' configuration): {record}"
+                            )
+                        logger.info(
+                            "Record expanded to %d configuration(s) for model %s: %s",
+                            len(configurations), model_id, configurations
+                        )
 
-                if success:
-                    result['records_processed'] += 1
-                    result['actions'][action] += 1
-                else:
-                    raise RuntimeError(f"Failed to process {action} action for record: {record}")
+                    for configuration_value in configurations:
+                        if configuration_value == record_configuration:
+                            effective_record = record
+                        else:
+                            effective_record = {**record, 'configuration': configuration_value}
+
+                        success = False
+                        if action == BP_ACTION_TYPES['ADD']:
+                            success = _process_add_action(effective_record, service, breakpoint_id, model_id)
+                        elif action == BP_ACTION_TYPES['DELETE']:
+                            success = _process_delete_action(effective_record, service, breakpoint_id, model_id)
+                        elif action == BP_ACTION_TYPES['UPDATE']:
+                            success = _process_update_action(effective_record, service, breakpoint_id, model_id)
+                        elif action == BP_ACTION_TYPES['REPLACE']:
+                            success = _process_replace_action(effective_record, service, breakpoint_id, model_id)
+
+                        if not success:
+                            raise RuntimeError(
+                                f"Failed to process {action} action for record: {effective_record} "
+                                f"(model_id={model_id})"
+                            )
+
+                result['records_processed'] += 1
+                result['actions'][action] += 1
 
             result['success'] = True
             logger.info(
