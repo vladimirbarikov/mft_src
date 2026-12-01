@@ -189,17 +189,21 @@ BP PIPELINE CONFIGURATION (for bp_dag.py, bp_mapper.py, bp_loader.py)
           quantity_parts_in_ss, quantity_batches_in_ss
 
     BP_TABLE_REQUIREMENTS: Required columns for BP pipeline core tables
+        (lowercase Excel column names, as produced by the DAG transform
+        phase — NOT database column names)
         - breakpoint_data, part_data_before, part_data_after
 
-    BP_ACTION_TYPES: Action types for breakpoint changes
+    BP_ACTION_TYPES: Action types for breakpoint changes (uppercase values,
+        matching the keys of BP_REQUIRED_FIELDS_BY_ACTION)
         - ADD: new_part_id NOT NULL, old_part_id NULL
         - DELETE: new_part_id NULL, old_part_id NOT NULL
         - UPDATE: new_part_id = old_part_id (same part)
         - REPLACE: Two records (DELETE old + ADD new) in same breakpoint
 
-    BP_REQUIRED_FIELDS_BY_ACTION: Required fields for each action type
-        (logical field names; mapper assembles them from PART_BEFORE_COLS
-        and PART_AFTER_COLS)
+    BP_REQUIRED_FIELDS_BY_ACTION: Required identification fields for each
+        action type (junction record assembled by bp_dag.py transform
+        phase from PART_TO_BREAKPOINT_COLS ⋈ PART_BEFORE_COLS ⋈
+        PART_AFTER_COLS; attributes are optional for the loader)
         - ADD, DELETE, UPDATE, REPLACE
 
 CHANGE CLASSIFICATION CONSTANTS
@@ -291,7 +295,7 @@ ARCHITECTURE NOTES:
           INTERCHANGEABLE is a String (not Boolean) to allow new statuses
           without schema migration
 
-Version: 2.1.0
+Version: 2.2.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
@@ -700,15 +704,17 @@ BP_JUNCTION_OPTIONAL: dict[str, list[str]] = {
 }
 
 # ========== BP TABLE REQUIREMENTS ==========
-# Expected columns for each core entity table type (in lowercase for loader)
+# Expected columns for each core entity table type (lowercase Excel
+# column names, as produced by the DAG transform phase — NOT DB names)
 BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
     'breakpoint_data': [
-        'breakpoint_number',
-        'breakpoint_status',
+        'bp_no',
+        'status',
         'batch_plan',
         'batch_fact',
         'batch_feedback',
-        'breakpoint_date',
+        'change_date',
+        'bom_product_code',
         'description',
         'solution',
         'comments',
@@ -769,90 +775,43 @@ BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
 # ========== BP ACTION TYPES ==========
 # Action types for breakpoint changes
 BP_ACTION_TYPES: dict[str, str] = {
-    'ADD': 'add',           # new_part_id NOT NULL, old_part_id NULL
-    'DELETE': 'delete',     # new_part_id NULL, old_part_id NOT NULL
-    'UPDATE': 'update',     # new_part_id = old_part_id (same part)
-    'REPLACE': 'replace'    # Two records (DELETE old + ADD new) in same breakpoint
+    'ADD': 'ADD',           # new_part_id NOT NULL, old_part_id NULL
+    'DELETE': 'DELETE',     # new_part_id NULL, old_part_id NOT NULL
+    'UPDATE': 'UPDATE',     # new_part_id = old_part_id (same part)
+    'REPLACE': 'REPLACE'    # Two records (DELETE old + ADD new) in same breakpoint
 }
 
 # ========== BP REQUIRED FIELDS BY ACTION ==========
-# Required fields for each action type
+# Required identification fields for each action type (junction record
+# assembled by bp_dag.py transform phase). Attributes (supplier, workshop,
+# packaging, etc.) are optional: the loader creates relationships only
+# when the corresponding data is present in the record.
 BP_REQUIRED_FIELDS_BY_ACTION: dict[str, list[str]] = {
     'ADD': [
         'part_no_after',
-        'part_name_after',
+        'bp_no',
         'bom_product_code',
         'configuration',
-        'workshop_after',
-        'workcenter_no_after',
-        'workcenter_name_after',
-        'supplier_name_after',
-        'localization_after',
-        'box_after',
-        'pallet_after',
-        'box_per_pallet_after',
     ],
     'DELETE': [
         'part_no_before',
-        'part_name_before',
+        'bp_no',
         'bom_product_code',
         'configuration',
-        'workshop_before',
-        'workcenter_no_before',
-        'workcenter_name_before',
-        'supplier_name_before',
-        'localization_before',
-        'box_before',
-        'pallet_before',
-        'box_per_pallet_before',
     ],
     'UPDATE': [
         'part_no_before',
         'part_no_after',
-        'part_name_before',
-        'part_name_after',
+        'bp_no',
         'bom_product_code',
         'configuration',
-        'workshop_before',
-        'workshop_after',
-        'workcenter_no_before',
-        'workcenter_no_after',
-        'workcenter_name_before',
-        'workcenter_name_after',
-        'supplier_name_before',
-        'supplier_name_after',
-        'localization_before',
-        'localization_after',
-        'box_before',
-        'box_after',
-        'pallet_before',
-        'pallet_after',
-        'box_per_pallet_before',
-        'box_per_pallet_after',
     ],
     'REPLACE': [
         'part_no_before',
         'part_no_after',
-        'part_name_before',
-        'part_name_after',
+        'bp_no',
         'bom_product_code',
         'configuration',
-        'workshop_before',
-        'workshop_after',
-        'workcenter_no_before',
-        'workcenter_no_after',
-        'workcenter_name_before',
-        'workcenter_name_after',
-        'supplier_name_before',
-        'supplier_name_after',
-        'localization_before',
-        'localization_after',
-        'box_before',
-        'box_after',
-        'pallet_before',
-        'pallet_after',
-        'box_per_pallet_before',
-        'box_per_pallet_after',
     ],
 }
 
