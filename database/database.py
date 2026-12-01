@@ -351,11 +351,11 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.1.0
+Version: 2.2.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-11-23
+Last Modified: 2026-11-26
 License: MIT
 Status: Production
 """
@@ -403,12 +403,12 @@ WORKSHOP_CODES_ENUM = SqlEnum(
 )
 
 WORKSHOP_NAMES_ENUM = SqlEnum(
-    'assembly', 'component', 'painting', 'welding', 'stamping', 'engine', 'nobo', 'transmission', 'chassis', '', 'no data',
+    'assembly', 'component', 'painting', 'welding', 'stamping', 'engine', 'nobo', 'transmission', 'chassis', 'no data',
     name='workshop_name'
 )
 
 CONFIGURATION_ENUM = SqlEnum(
-    'comfort', 'elite', 'tech-plus', 'premium', 's_version', 'no data',
+    'comfort', 'elite', 'tech plus', 'premium', 's version', 'no data',
     name='configuration_type'
 )
 
@@ -3919,15 +3919,37 @@ class PartToBreakpoint(Base):
         Index('idx_ptbkp_model', 'model_id'),
         Index('idx_ptbkp_configuration', 'configuration_id'),
         Index('idx_ptbkp_model_breakpoint', 'model_id', 'breakpoint_id'),
-        UniqueConstraint(
+        # Partial unique indexes replace the former composite PK / unique
+        # constraint: PostgreSQL forbids NULL in PK columns, while ADD
+        # requires old_part_id = NULL and DELETE requires new_part_id = NULL
+        # (NULLS NOT DISTINCT is unavailable on PostgreSQL 13)
+        Index(
+            'uq_ptbkp_add',
             'new_part_id', 'breakpoint_id', 'model_id', 'configuration_id',
-            name='uq_ptbkp_unique'
+            unique=True,
+            postgresql_where=text('old_part_id IS NULL')
+        ),
+        Index(
+            'uq_ptbkp_delete',
+            'old_part_id', 'breakpoint_id', 'model_id', 'configuration_id',
+            unique=True,
+            postgresql_where=text('new_part_id IS NULL')
+        ),
+        Index(
+            'uq_ptbkp_update',
+            'new_part_id', 'old_part_id', 'breakpoint_id',
+            'model_id', 'configuration_id',
+            unique=True,
+            postgresql_where=text(
+                'new_part_id IS NOT NULL AND old_part_id IS NOT NULL'
+            )
         ),
         {
             'comment': """
             PURPOSE: Links part versions through technical changes (breakpoints)
             ---
             COLUMN DESCRIPTION:
+            - part_to_breakpoint_id: Unique system identifier (PTB_ + UUID)
             - new_part_id: New/current version of the part (references part_data)
             - old_part_id: Previous version of the part (references part_data)
             - breakpoint_id: Technical change that caused this version transition
@@ -3948,6 +3970,15 @@ class PartToBreakpoint(Base):
             - stock_welding_buffer: old parts remains in welding delivery buffer
               Maps from Excel QUANTITY_PARTS_IN_SS
             ---
+            PRIMARY KEY (2026-11-26): surrogate part_to_breakpoint_id.
+            The former composite PK (new_part_id, old_part_id, breakpoint_id,
+            model_id, configuration_id) was replaced because PostgreSQL
+            forbids NULL in PK columns, while ADD requires old_part_id=NULL
+            and DELETE requires new_part_id=NULL. Deduplication is enforced
+            by three partial unique indexes: uq_ptbkp_add (old_part_id IS
+            NULL), uq_ptbkp_delete (new_part_id IS NULL), uq_ptbkp_update
+            (both NOT NULL).
+            ---
             BUSINESS RULES:
             - A breakpoint ALWAYS applies to a specific model AND configuration
             - Universal parts have multiple PartToBreakpoint records
@@ -3962,36 +3993,41 @@ class PartToBreakpoint(Base):
             """
         },
     )
+    part_to_breakpoint_id = Column(
+        String(40),
+        primary_key=True,
+        server_default=text("'PTB_' || gen_random_uuid()::text"),
+        unique=True,
+        nullable=False,
+        comment="Unique system identifier (PTB_ + 36-character UUID)"
+    )
     new_part_id = Column(
         String(40),
         ForeignKey('part_data.part_id', ondelete='RESTRICT'),
-        primary_key=True,
         nullable=True,
         comment="New/current version of the part (NULL for DELETE)"
     )
     old_part_id = Column(
         String(40),
         ForeignKey('part_data.part_id', ondelete='RESTRICT'),
-        primary_key=True,
         nullable=True,
         comment="Previous version of the part (NULL for ADD)"
     )
     breakpoint_id = Column(
         String(40),
         ForeignKey('breakpoint_data.breakpoint_id', ondelete='RESTRICT'),
-        primary_key=True,
+        nullable=False,
         comment="Technical change that triggered this version transition"
     )
     model_id = Column(
         String(40),
         ForeignKey('model_data.model_id', ondelete='RESTRICT'),
-        primary_key=True,
+        nullable=False,
         comment="Model this change applies to (must match PartToModel.model_id)"
     )
     configuration_id = Column(
         String(40),
         ForeignKey('configuration_data.configuration_id', ondelete='RESTRICT'),
-        primary_key=True,
         nullable=False,
         comment="Vehicle configuration this change applies to"
     )
