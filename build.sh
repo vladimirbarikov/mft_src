@@ -5,15 +5,15 @@
 #
 # DESCRIPTION:
 #   Comprehensive build and deployment script for MFT project.
-#   Handles sequential image pulling, local image building, and container creation
-#   with dependency awareness and user confirmation at each step.
+#   Handles sequential image building, registry image pulling, and container
+#   creation with dependency awareness, health checks and user confirmation.
 #
 # USAGE:
 #   ./build.sh [OPTIONS]
 #
 # OPTIONS:
 #   --skip-pull           Skip pulling images from Docker registry
-#   --skip-build          Skip building local images (mft-airflow, mft-api)
+#   --skip-build          Skip building local images (mft-airflow, mft-api, mft-db-initializer)
 #   --skip-create         Skip container creation step
 #   --create-only SERVICE Create only a specific service (e.g., --create-only mft-display-api)
 #   --test-display        Test display-api service (health check and endpoint testing)
@@ -22,159 +22,73 @@
 #
 # STAGES:
 #   1. STAGE 1: Build local images
-#      - Builds mft-airflow:3.0.6 from ./dockerfiles/Dockerfile.airflow
-#      - Builds mft-api:3.12.3-slim from ./dockerfiles/Dockerfile.api
+#      - Builds mft-airflow:3.0.6        (dockerfiles/Dockerfile.airflow)
+#      - Builds mft-api:3.12.3-slim      (dockerfiles/Dockerfile.api)
+#      - Builds mft-db-initializer:1.0.0 (dockerfiles/Dockerfile.initializer)
+#      - Uses 'docker compose build' so tags always match docker-compose.yml
 #      - Checks if images exist and asks for rebuild confirmation
 #
 #   2. STAGE 2: Sequential image pull from registry
-#      - Pulls images in dependency order:
-#        * Infrastructure: postgres, redis, db
-#        * Exporters: postgres-exporter-mft (MFT only)
-#        * Monitoring: prometheus, grafana
-#        * Logging: loki, alloy
-#        * Security: clamav
-#        * Additional: adminer, flower
+#      - postgres, redis, db, postgres-exporter-mft, prometheus, grafana,
+#        loki, alloy, clamav, adminer
 #      - 5-minute timeout per image, continues on error
-#      - Asks for confirmation if images already exist
 #
-#   3. STAGE 3: Sequential container creation
-#      - Creates containers in dependency order with group confirmation:
-#        
-#        GROUP 1: Infrastructure (postgres, redis, db)
-#        GROUP 2: Exporters (postgres-exporter-mft)
-#        GROUP 3: ClamAV (clamav)
-#        GROUP 4: Monitoring (prometheus, grafana)
-#        GROUP 5: Logging Services (loki, alloy)
-#        GROUP 6: Airflow Init (airflow-init)
-#        GROUP 7: Airflow Core (airflow-scheduler, airflow-dag-processor, airflow-worker, airflow-triggerer, airflow-apiserver)
-#        GROUP 8: Additional Services (adminer, flower, airflow-cli)
-#        GROUP 9: API Services (mft-upload-api, mft-display-api)
-#        
-#      - Special handling for mft-display-api:
-#        * Prompts user to upload Excel file via mft-upload-api first
-#        * Verifies data is in database before creating container
-#      - Checks for existing containers and asks for recreation
-#      - Shows container status after creation
-#
-# FEATURES:
-#   - Color-coded output for better readability
-#   - Comprehensive error handling with set -euo pipefail
-#   - Prerequisite checks (Docker, Docker Compose, curl, disk space)
-#   - .env file validation
-#   - Execution time tracking
-#   - Detailed statistics (pulled/skipped/failed, created/skipped/failed)
-#   - Next steps guidance with service URLs and useful commands
-#
-# CONTAINER NAMES (from docker-compose.yml):
-#   - postgres:              airflow_db
-#   - redis:                 airflow_redis
-#   - db:                    mft_db
-#   - postgres-exporter-mft: postgres_exporter_mft
-#   - prometheus:            prometheus
-#   - grafana:               grafana
-#   - loki:                  loki
-#   - alloy:                 alloy
-#   - clamav:                clamav
-#   - adminer:               adminer
-#   - flower:                airflow_flower
-#   - airflow-init:          airflow_init
-#   - airflow-scheduler:     airflow_scheduler
-#   - airflow-dag-processor: airflow_dag_processor
-#   - airflow-worker:        airflow_worker
-#   - airflow-triggerer:     airflow_triggerer
-#   - airflow-apiserver:     airflow_apiserver
-#   - airflow-cli:           airflow_cli (debug profile)
-#   - mft-upload-api:        mft_upload_api
-#   - mft-display-api:       mft_display_api
+#   3. STAGE 3: Sequential container creation (matches depends_on order):
+#        GROUP 1:  Infrastructure (postgres, redis, db) + wait healthy
+#        GROUP 2:  DB Initializer (db_initializer) + wait completed
+#        GROUP 3:  Exporters (postgres-exporter-mft) + wait healthy
+#        GROUP 4:  Logging (loki, alloy)
+#        GROUP 5:  Monitoring (prometheus) + wait healthy
+#        GROUP 6:  ClamAV (clamav) + wait healthy
+#        GROUP 7:  Airflow Init (airflow-init) + wait completed
+#        GROUP 8:  Airflow Core (scheduler, dag-processor, worker, triggerer,
+#                  apiserver) + wait healthy (worker, apiserver)
+#        GROUP 9:  Additional (adminer, grafana, flower, airflow-cli)
+#        GROUP 10: API Services (mft-upload-api, mft-display-api, bp-display-api,
+#                  part-history-api, mft-modify-api, bp-upload-api)
 #
 # SERVICE URLS:
 #   - Airflow API:      http://localhost:8080
-#   - Upload API:       http://localhost:5002
-#   - Display API:      http://localhost:5003
+#   - BP Display API:   http://localhost:5000
+#   - Part History API: http://localhost:5001
+#   - MFT Upload API:   http://localhost:5002
+#   - MFT Display API:  http://localhost:5003
+#   - MFT Modify API:   http://localhost:5004
+#   - BP Upload API:    http://localhost:5005
 #   - Grafana:          http://localhost:3000
 #   - Prometheus:       http://localhost:9090
 #   - Loki:             http://localhost:3100
 #   - Adminer:          http://localhost:8081
 #   - Flower:           http://localhost:5555
 #
-# DEPENDENCIES:
-#   - Docker (20.10+)
-#   - Docker Compose (v2)
-#   - curl (for API testing)
-#   - At least 10GB free disk space
-#   - .env file (optional, falls back to defaults)
-#
 # EXAMPLES:
-#
-#   1. Full build with interactive prompts (recommended for first time):
-#      ./build.sh
-#
-#   2. Automatic mode (yes to all prompts):
-#      ./build.sh -y
-#
-#   3. Skip image pull, only build local images and create containers:
-#      ./build.sh --skip-pull
-#
-#   4. Skip build, only pull images and create containers:
-#      ./build.sh --skip-build
-#
-#   5. Only create display-api container (with dependencies):
-#      ./build.sh --create-only mft-display-api
-#
-#   6. Test display-api without rebuilding:
-#      ./build.sh --test-display
-#
-#   7. Quick rebuild of everything (skip confirmations):
-#      ./build.sh -y --skip-pull
-#
-#   8. Create only specific group (example for API services):
-#      ./build.sh --create-only mft-upload-api
-#      ./build.sh --create-only mft-display-api
-#
-#   9. Create logging services only:
-#      ./build.sh --create-only loki
-#      ./build.sh --create-only alloy
-#
-# TROUBLESHOOTING:
-#
-#   If build fails:
-#     1. Check Docker is running: docker ps
-#     2. Check disk space: df -h
-#     3. Check .env file exists: ls -la .env
-#     4. Check Dockerfiles exist: ls -la dockerfiles/
-#     5. View logs: docker-compose logs -f [service-name]
-#
-#   If display-api has no data:
-#     1. Upload Excel file: curl -F 'file=@data.xlsx' http://localhost:5002/upload-mft-excel
-#     2. Check database: docker exec -it mft_db psql -U mft_user -d mft_db -c "SELECT * FROM your_table;"
-#     3. Recreate display-api: ./build.sh --create-only mft-display-api
-#
-#   If logs are not showing in Grafana:
-#     1. Check Loki is running: curl http://localhost:3100/ready
-#     2. Check Alloy is running: curl http://localhost:12345/ready
-#     3. Check logs in Loki: curl -G "http://localhost:3100/loki/api/v1/query" --data-urlencode 'query={container="airflow_scheduler"}'
-#     4. Check Grafana datasource: http://localhost:3000 → Configuration → Data Sources → Loki
-#
-#   To reset everything:
-#     docker-compose down -v
-#     ./build.sh
-#
-# EXIT CODES:
-#   0 - All operations completed successfully
-#   1 - Operations completed with warnings (some pulls/creations failed)
-#   >1 - Fatal error (prerequisites missing, critical failure)
-#
-# AUTHOR:
-#   MFT Project Team
+#   ./build.sh                              # Full build, interactive
+#   ./build.sh -y                           # Automatic mode
+#   ./build.sh --skip-pull                  # Skip registry pull
+#   ./build.sh --create-only mft-modify-api # Create one service
+#   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
-#   3.0.6 - Updated for Airflow 3.0.6
-#         - Removed Airflow metrics services (postgres-exporter-airflow, redis-exporter, statsd-exporter)
-#         - Removed airflow-webserver (not used in Airflow 3.0.6)
-#         - Added airflow-apiserver service
-#         - Added airflow-dag-processor to Airflow Core group
-#         - Added logging services: loki, alloy
-#         - Updated service URLs (Adminer on 8081, Loki on 3100)
+#   3.2.0 - Dependency-order fixes + memory limits awareness:
+#         - grafana moved from GROUP 5 to GROUP 9: it depends on
+#           prometheus (service_healthy), which must be waited first
+#         - Added health waits: postgres-exporter-mft (prometheus depends
+#           on it), prometheus (grafana depends on it), airflow-worker
+#           (flower depends on it)
+#         - Service discovery now uses '--profile debug' so airflow-cli
+#           (debug profile) is no longer silently skipped in GROUP 9
+#         - docker-compose.yml now caps airflow-scheduler, airflow-worker
+#           and airflow-dag-processor memory (deploy.resources.limits),
+#           protecting WSL from OOM
+#   3.1.0 - Updated for new docker-compose.yml:
+#         - Added mft-db-initializer:1.0.0 build (Dockerfile.initializer)
+#         - Added db_initializer creation group (required by airflow-init and APIs)
+#         - Added API services: bp-display-api, part-history-api,
+#           mft-modify-api, bp-upload-api
+#         - Group order now matches depends_on conditions in compose
+#         - Added health/completion waits after critical groups
+#           (infra, clamav, db_initializer, airflow-init)
+#         - Local images built via 'docker compose build'
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -188,30 +102,25 @@ NC='\033[0m' # No Color
 # Error handling - exit on error, undefined variable, pipe failure
 set -euo pipefail
 
+# Local image names (must match docker-compose.yml defaults)
+AIRFLOW_IMAGE="mft-airflow:3.0.6"
+API_IMAGE="mft-api:3.12.3-slim"
+DB_INIT_IMAGE="mft-db-initializer:1.0.0"
+
 echo -e "${YELLOW}========================================${NC}"
-echo -e "${YELLOW}   MFT Project Build Script v3.0.6${NC}"
+echo -e "${YELLOW}   MFT Project Build Script v3.2.0${NC}"
 echo -e "${YELLOW}   Airflow 3.0.6${NC}"
 echo -e "${YELLOW}========================================${NC}"
 
 # Global flag for automatic confirmation
 AUTO_CONFIRM=false
 
-# Function to check execution status
-check_status() {
-    if [ $? -eq 0 ]; then
-        echo -e "${GREEN} $1 completed successfully${NC}"
-    else
-        echo -e "${RED} Error during: $1${NC}"
-        exit 1
-    fi
-}
-
 # Function to ask user for confirmation
 ask_confirmation() {
     if [ "$AUTO_CONFIRM" = true ]; then
         return 0
     fi
-    
+
     local prompt=$1
     local default=${2:-n}
     local answer
@@ -237,21 +146,117 @@ ask_confirmation() {
     done
 }
 
+# Wait until a container becomes healthy.
+# For one-shot containers (no healthcheck, e.g. init jobs) treats
+# "exited with code 0" as success.
+wait_for_health() {
+    local container=$1
+    local timeout=${2:-180}
+    local elapsed=0
+
+    echo -e "${YELLOW} Waiting for $container to become healthy (max ${timeout}s)...${NC}"
+
+    while [ $elapsed -lt $timeout ]; do
+        local status
+        status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || echo "missing")
+
+        case "$status" in
+            healthy)
+                echo -e "\n${GREEN} $container is healthy${NC}"
+                return 0
+                ;;
+            exited)
+                local code
+                code=$(docker inspect --format '{{.State.ExitCode}}' "$container" 2>/dev/null || echo "-1")
+                if [ "$code" = "0" ]; then
+                    echo -e "\n${GREEN} $container completed successfully (exit 0)${NC}"
+                    return 0
+                else
+                    echo -e "\n${RED} $container exited with code $code${NC}"
+                    return 1
+                fi
+                ;;
+            missing)
+                echo -e "\n${RED} Container $container not found${NC}"
+                return 1
+                ;;
+        esac
+
+        echo -n "."
+        sleep 5
+        elapsed=$((elapsed + 5))
+    done
+
+    echo -e "\n${RED} Timeout waiting for $container${NC}"
+    return 1
+}
+
+# Get the actual container name for a compose service (robust, independent
+# of 'docker compose config' output layout)
+get_container_name() {
+    local service=$1
+    docker compose ps -a --format '{{.Names}}' "$service" 2>/dev/null | head -1
+}
+
+# Wait until a one-shot container (db_initializer, airflow-init) exits with code 0
+wait_for_completion() {
+    local container=$1
+    local timeout=${2:-300}
+    local elapsed=0
+
+    echo -e "${YELLOW} Waiting for $container to complete (max ${timeout}s)...${NC}"
+
+    while [ $elapsed -lt $timeout ]; do
+        local status
+        status=$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo "missing")
+
+        if [ "$status" = "missing" ]; then
+            echo -e "\n${RED} Container $container not found${NC}"
+            return 1
+        fi
+
+        if [ "$status" = "exited" ] || [ "$status" = "dead" ]; then
+            local code
+            code=$(docker inspect --format '{{.State.ExitCode}}' "$container" 2>/dev/null || echo "-1")
+            if [ "$code" = "0" ]; then
+                echo -e "\n${GREEN} $container completed successfully (exit 0)${NC}"
+                return 0
+            else
+                echo -e "\n${RED} $container failed with exit code $code${NC}"
+                echo -e "${YELLOW} Check logs: docker compose logs $container${NC}"
+                return 1
+            fi
+        fi
+
+        echo -n "."
+        sleep 5
+        elapsed=$((elapsed + 5))
+    done
+
+    echo -e "\n${RED} Timeout waiting for $container to complete${NC}"
+    return 1
+}
+
 # Function to check if local images exist
 check_local_images_exist() {
     local airflow_exists=false
     local api_exists=false
+    local db_init_exists=false
 
-    if docker image inspect mft-airflow:3.0.6 &>/dev/null; then
+    if docker image inspect "$AIRFLOW_IMAGE" &>/dev/null; then
         airflow_exists=true
     fi
 
-    if docker image inspect mft-api:3.12.3-slim &>/dev/null; then
+    if docker image inspect "$API_IMAGE" &>/dev/null; then
         api_exists=true
     fi
 
-    if $airflow_exists && $api_exists; then
-        return 0  # Both images exist
+    if docker image inspect "$DB_INIT_IMAGE" &>/dev/null; then
+        db_init_exists=true
+    fi
+
+    if $airflow_exists && $api_exists && $db_init_exists; then
+        return 0  # All images exist
     else
         return 1  # Some images missing
     fi
@@ -263,23 +268,20 @@ build_local_images() {
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
     # Check if Dockerfiles exist
-    if [ ! -f "./dockerfiles/Dockerfile.airflow" ]; then
-        echo -e "${RED} Dockerfile.airflow not found!${NC}"
-        exit 1
-    fi
-
-    if [ ! -f "./dockerfiles/Dockerfile.api" ]; then
-        echo -e "${RED} Dockerfile.api not found!${NC}"
-        exit 1
-    fi
+    for dockerfile in Dockerfile.airflow Dockerfile.api Dockerfile.initializer; do
+        if [ ! -f "./dockerfiles/$dockerfile" ]; then
+            echo -e "${RED} $dockerfile not found in ./dockerfiles/!${NC}"
+            exit 1
+        fi
+    done
 
     # Check if images already exist
     local should_build=true
 
     if check_local_images_exist; then
         echo -e "${GREEN} Local images already exist:${NC}"
-        docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | grep -E "mft-airflow|mft-api" || true
-        
+        docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | grep -E "mft-airflow|mft-api|mft-db-initializer" || true
+
         if ask_confirmation "Do you want to rebuild the local images?" "n"; then
             echo -e "${YELLOW} Rebuilding local images...${NC}"
             should_build=true
@@ -293,28 +295,39 @@ build_local_images() {
     fi
 
     if [ "$should_build" = true ]; then
-        # Build Airflow image
-        echo -e "${YELLOW}  Building mft-airflow:3.0.6...${NC}"
-        if docker build --no-cache -t mft-airflow:3.0.6 -f ./dockerfiles/Dockerfile.airflow .; then
+        # Build via docker compose so tags always match docker-compose.yml.
+        # Building one service per shared image is enough:
+        #   airflow-init  -> mft-airflow
+        #   mft-upload-api -> mft-api
+        #   db_initializer -> mft-db-initializer
+        echo -e "${YELLOW}  Building $AIRFLOW_IMAGE...${NC}"
+        if docker compose build --no-cache airflow-init; then
             echo -e "${GREEN}  Airflow image built successfully${NC}"
         else
             echo -e "${RED}  Failed to build Airflow image${NC}"
             exit 1
         fi
 
-        # Build API image
-        echo -e "${YELLOW}  Building mft-api:3.12.3-slim...${NC}"
-        if docker build --no-cache -t mft-api:3.12.3-slim -f ./dockerfiles/Dockerfile.api .; then
+        echo -e "${YELLOW}  Building $API_IMAGE...${NC}"
+        if docker compose build --no-cache mft-upload-api; then
             echo -e "${GREEN}  API image built successfully${NC}"
         else
             echo -e "${RED}  Failed to build API image${NC}"
+            exit 1
+        fi
+
+        echo -e "${YELLOW}  Building $DB_INIT_IMAGE...${NC}"
+        if docker compose build --no-cache db_initializer; then
+            echo -e "${GREEN}  DB initializer image built successfully${NC}"
+        else
+            echo -e "${RED}  Failed to build DB initializer image${NC}"
             exit 1
         fi
     fi
 
     # Verify images were created
     echo -e "\n${GREEN} Current local images:${NC}"
-    docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | grep -E "mft-airflow|mft-api" || echo -e "${YELLOW} No local images found${NC}"
+    docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | grep -E "mft-airflow|mft-api|mft-db-initializer" || echo -e "${YELLOW} No local images found${NC}"
 }
 
 # Function to check if registry images are already pulled
@@ -324,7 +337,6 @@ check_registry_images_pulled() {
     local missing_images=()
 
     for service in "${services[@]}"; do
-        # Get image name for service from docker-compose
         local image_name
         image_name=$(docker compose config | grep -A 10 "$service:" | grep "image:" | head -1 | awk '{print $2}' | tr -d '"' || echo "")
 
@@ -337,7 +349,7 @@ check_registry_images_pulled() {
     done
 
     if [ "$all_pulled" = true ]; then
-        return 0  # All images exist
+        return 0
     else
         if [ ${#missing_images[@]} -gt 0 ]; then
             echo -e "${YELLOW} Missing images:${NC}"
@@ -345,7 +357,7 @@ check_registry_images_pulled() {
                 echo -e "  - $img"
             done
         fi
-        return 1  # Some images missing
+        return 1
     fi
 }
 
@@ -354,41 +366,40 @@ pull_images_sequentially() {
     echo -e "\n${BLUE} Sequential image pull from registry${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-    # Array of services in correct order (excluding local ones)
+    # Registry-based services in dependency order (local images are built, not pulled)
     local services=(
         "postgres"
         "redis"
         "db"
         "postgres-exporter-mft"
-        "prometheus"
-        "grafana"
         "loki"
         "alloy"
+        "prometheus"
+        "grafana"
         "clamav"
         "adminer"
     )
 
-    # Check if docker-compose.yml exists
     if [ ! -f "docker-compose.yml" ]; then
         echo -e "${RED} docker-compose.yml not found!${NC}"
         exit 1
     fi
 
-    # Get list of available services from docker-compose.yml
+    # --profile debug: airflow-cli has a compose profile and is excluded
+    # from 'docker compose config --services' output without it
     local available_services
-    available_services=$(docker compose config --services 2>/dev/null || echo "")
+    available_services=$(docker compose --profile debug config --services 2>/dev/null || echo "")
 
     if [ -z "$available_services" ]; then
         echo -e "${RED} Failed to get services from docker-compose.yml${NC}"
         exit 1
     fi
 
-    # Check if images already exist
     local should_pull=true
 
     if check_registry_images_pulled "${services[@]}"; then
         echo -e "${GREEN} All registry images already exist locally${NC}"
-        
+
         if ask_confirmation "Do you want to pull the latest versions anyway?" "n"; then
             echo -e "${YELLOW} Pulling latest images...${NC}"
             should_pull=true
@@ -401,19 +412,15 @@ pull_images_sequentially() {
         should_pull=true
     fi
 
-    # Counters for statistics
     local pulled=0
     local skipped=0
     local failed=0
 
     if [ "$should_pull" = true ]; then
-        # Iterate through all services in the correct order
         for service in "${services[@]}"; do
-            # Check if service exists in compose file
             if echo "$available_services" | grep -q "^$service$"; then
                 echo -e "${YELLOW}  Pulling $service from registry...${NC}"
 
-                # Try to pull with 5 minute timeout, continue on error
                 if timeout 300 docker compose pull "$service" 2>/dev/null; then
                     echo -e "${GREEN} Successfully pulled $service${NC}"
                     ((pulled++))
@@ -425,11 +432,8 @@ pull_images_sequentially() {
                         echo -e "${RED} Failed to pull $service${NC}"
                     fi
                     ((failed++))
-                    # Continue with next service instead of exiting
                 fi
                 echo ""
-
-                # Small pause between pulls
                 sleep 2
             else
                 echo -e "${YELLOW} Service $service not found in docker-compose.yml, skipping...${NC}\n"
@@ -440,7 +444,6 @@ pull_images_sequentially() {
         echo -e "${GREEN} Images pulled: $pulled | Skipped: $skipped | Failed: $failed${NC}"
     fi
 
-    # Return non-zero if any pulls failed
     if [ $failed -gt 0 ]; then
         return 1
     fi
@@ -452,33 +455,44 @@ create_containers_sequentially() {
     echo -e "\n${PURPLE} Creating containers sequentially${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-    # Define services in dependency order based on docker-compose.yml
+    # Groups follow depends_on order from docker-compose.yml
     local group1_infra=("postgres" "redis" "db")
-    local group2_exporters=("postgres-exporter-mft")
-    local group3_clamav=("clamav")
-    local group4_monitoring=("prometheus" "grafana")
-    local group5_logging=("loki" "alloy")
-    local group6_airflow_init=("airflow-init")
-    local group7_airflow_core=(
+    local group2_db_init=("db_initializer")
+    local group3_exporters=("postgres-exporter-mft")
+    local group4_logging=("loki" "alloy")
+    local group5_monitoring=("prometheus")
+    local group6_clamav=("clamav")
+    local group7_airflow_init=("airflow-init")
+    local group8_airflow_core=(
         "airflow-scheduler"
         "airflow-dag-processor"
         "airflow-worker"
         "airflow-triggerer"
         "airflow-apiserver"
     )
-    local group8_additional=("adminer" "flower" "airflow-cli")
-    local group9_api=("mft-upload-api" "mft-display-api")
+    # grafana depends on prometheus (service_healthy), so it is created
+    # AFTER prometheus has been waited healthy in GROUP 5
+    local group9_additional=("adminer" "grafana" "flower" "airflow-cli")
+    local group10_api=(
+        "mft-upload-api"
+        "mft-display-api"
+        "bp-display-api"
+        "part-history-api"
+        "mft-modify-api"
+        "bp-upload-api"
+    )
 
-    # Get list of available services from docker-compose.yml
+    # --profile debug: airflow-cli has a compose profile and is excluded
+    # from 'docker compose config --services' output without it
     local available_services
-    available_services=$(docker compose config --services 2>/dev/null || echo "")
+    available_services=$(docker compose --profile debug config --services 2>/dev/null || echo "")
 
     if [ -z "$available_services" ]; then
         echo -e "${RED} Failed to get services from docker-compose.yml${NC}"
         exit 1
     fi
 
-    # Counters for statistics
+    # Counters for statistics (declared in outer scope, updated inside create_group)
     local created=0
     local skipped=0
     local failed=0
@@ -488,10 +502,9 @@ create_containers_sequentially() {
         local group_name=$1
         shift
         local group_services=("$@")
-        
+
         echo -e "\n${CYAN} Group: $group_name${NC}"
-        
-        # Show services in this group
+
         local group_list=()
         for service in "${group_services[@]}"; do
             if echo "$available_services" | grep -q "^$service$"; then
@@ -501,7 +514,7 @@ create_containers_sequentially() {
 
         if [ ${#group_list[@]} -eq 0 ]; then
             echo -e "${YELLOW} No services in this group found in docker-compose.yml${NC}"
-            return
+            return 0
         fi
 
         echo -e "${YELLOW} Services in this group:${NC}"
@@ -510,7 +523,6 @@ create_containers_sequentially() {
         done
 
         if ask_confirmation " Create this group?" "y"; then
-            # Create containers in this group
             for service in "${group_list[@]}"; do
                 echo -e "\n${BLUE} Creating container for: $service${NC}"
 
@@ -519,7 +531,6 @@ create_containers_sequentially() {
                     echo -e "\n${PURPLE} IMPORTANT: Before creating mft-display-api container${NC}"
                     echo -e "${PURPLE} You need to upload an Excel file through mft-upload-api first${NC}"
                     echo -e "${PURPLE} The data from the Excel file must be processed and stored in the database${NC}"
-                    echo -e "${PURPLE} Only then mft-display-api will have data to display${NC}"
                     echo ""
 
                     if ! ask_confirmation "Have you uploaded an Excel file and verified data is in the database?" "n"; then
@@ -532,11 +543,12 @@ create_containers_sequentially() {
 
                 # Check if container already exists
                 local container_name
-                container_name=$(docker compose config | grep -A 5 "$service:" | grep "container_name:" | awk '{print $2}' || echo "$service")
+                container_name=$(get_container_name "$service")
 
-                if docker ps -a --format '{{.Names}}' | grep -q "^$container_name$"; then
+                local create_result=0
+                if [ -n "$container_name" ]; then
                     echo -e "${YELLOW} Container $container_name already exists${NC}"
-                    
+
                     if ask_confirmation "Do you want to recreate $service?" "n"; then
                         echo -e "${YELLOW} Removing old container...${NC}"
                         docker compose rm -sf "$service" 2>/dev/null || true
@@ -545,43 +557,80 @@ create_containers_sequentially() {
                         if docker compose up -d --no-deps "$service"; then
                             echo -e "${GREEN} Container $service recreated successfully${NC}"
                             ((created++))
+                            container_name=$(get_container_name "$service")
                         else
-                            echo -e "${RED} Failed to recreate $service${NC}"
-                            ((failed++))
-
-                            if ! ask_confirmation "Continue with next service?" "y"; then
-                                echo -e "${RED} Stopping group creation${NC}"
-                                return 1
-                            fi
+                            create_result=1
                         fi
                     else
                         echo -e "${YELLOW} Keeping existing container${NC}"
                         ((skipped++))
+                        sleep 1
+                        continue
                     fi
                 else
                     echo -e "${YELLOW} Creating new container...${NC}"
-                    
+
                     if docker compose up -d --no-deps "$service"; then
                         echo -e "${GREEN} Container $service created successfully${NC}"
                         ((created++))
+                        container_name=$(get_container_name "$service")
                     else
-                        echo -e "${RED} Failed to create $service${NC}"
-                        ((failed++))
+                        create_result=1
+                    fi
+                fi
 
-                        if ! ask_confirmation "Continue with next service?" "y"; then
-                            echo -e "${RED} Stopping group creation${NC}"
+                if [ $create_result -ne 0 ]; then
+                    echo -e "${RED} Failed to create $service${NC}"
+                    ((failed++))
+
+                    if ! ask_confirmation "Continue with next service?" "y"; then
+                        echo -e "${RED} Stopping group creation${NC}"
+                        return 1
+                    fi
+                    continue
+                fi
+
+                # Show container status
+                local container_status
+                container_status=$(docker inspect --format '{{.State.Status}}' "$container_name" 2>/dev/null || echo "unknown")
+                echo -e "Status: ${CYAN}$container_status${NC}"
+
+                # Wait for one-shot init containers to finish successfully
+                if [ "$service" = "db_initializer" ] || [ "$service" = "airflow-init" ]; then
+                    if ! wait_for_completion "$container_name" 300; then
+                        echo -e "${RED} $service did not complete successfully${NC}"
+                        ((failed++))
+                        if ! ask_confirmation "Continue anyway?" "n"; then
                             return 1
                         fi
                     fi
                 fi
 
-                # Show container status
-                local container_status
-                container_status=$(docker compose ps "$service" --format json 2>/dev/null | grep -o '"Status":"[^"]*"' | cut -d'"' -f4 || echo "unknown")
-                echo -e "Status: ${CYAN}$container_status${NC}"
-
-                # Small pause between services
                 sleep 2
+            done
+
+            # After critical groups, wait until containers are healthy
+            # (next groups depend on them via service_healthy)
+            for service in "${group_list[@]}"; do
+                local container_name
+                container_name=$(get_container_name "$service")
+
+                if [ -z "$container_name" ]; then
+                    continue
+                fi
+
+                case "$service" in
+                    postgres|redis|db|postgres-exporter-mft|prometheus|clamav|airflow-worker|airflow-apiserver)
+                        if docker ps --format '{{.Names}}' | grep -q "^${container_name}$"; then
+                            if ! wait_for_health "$container_name" 300; then
+                                echo -e "${RED} $service failed to become healthy${NC}"
+                                if ! ask_confirmation "Continue anyway?" "n"; then
+                                    return 1
+                                fi
+                            fi
+                        fi
+                        ;;
+                esac
             done
         else
             echo -e "${YELLOW} Skipping group: $group_name${NC}"
@@ -593,20 +642,21 @@ create_containers_sequentially() {
         return 0
     }
 
-    # Create groups in order
+    # Create groups in dependency order
     create_group "Infrastructure (postgres, redis, db)" "${group1_infra[@]}"
-    create_group "Exporters (postgres-exporter-mft)" "${group2_exporters[@]}"
-    create_group "ClamAV" "${group3_clamav[@]}"
-    create_group "Monitoring (prometheus, grafana)" "${group4_monitoring[@]}"
-    create_group "Logging Services (loki, alloy)" "${group5_logging[@]}"
-    create_group "Airflow Init" "${group6_airflow_init[@]}"
-    create_group "Airflow Core (scheduler, dag-processor, worker, triggerer, apiserver)" "${group7_airflow_core[@]}"
-    create_group "Additional Services (adminer, flower, airflow-cli)" "${group8_additional[@]}"
-    create_group "API Services (mft-upload-api, mft-display-api)" "${group9_api[@]}"
+    create_group "DB Initializer (db_initializer)" "${group2_db_init[@]}"
+    create_group "Exporters (postgres-exporter-mft)" "${group3_exporters[@]}"
+    create_group "Logging (loki, alloy)" "${group4_logging[@]}"
+    create_group "Monitoring (prometheus)" "${group5_monitoring[@]}"
+    create_group "ClamAV (clamav)" "${group6_clamav[@]}"
+    create_group "Airflow Init (airflow-init)" "${group7_airflow_init[@]}"
+    create_group "Airflow Core (scheduler, dag-processor, worker, triggerer, apiserver)" "${group8_airflow_core[@]}"
+    create_group "Additional (adminer, grafana, flower, airflow-cli)" "${group9_additional[@]}"
+    create_group "API Services (upload, display, modify, history)" "${group10_api[@]}"
 
     echo -e "\n${GREEN} Container creation summary:${NC}"
     echo -e "  Created: $created | Skipped: $skipped | Failed: $failed"
-    
+
     if [ $failed -gt 0 ]; then
         return 1
     fi
@@ -618,48 +668,18 @@ test_display_api() {
     echo -e "\n${PURPLE} Testing mft-display-api service${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-    # Check if display-api container is running
     if ! docker ps --format '{{.Names}}' | grep -q "^mft_display_api$"; then
         echo -e "${RED} Display API container (mft_display_api) is not running${NC}"
 
         if ask_confirmation "Do you want to create mft-display-api now?" "y"; then
-            # Check dependencies
             echo -e "${YELLOW} Checking dependencies for mft-display-api...${NC}"
 
-            local deps_ok=true
-            for dep in db; do
-                if ! docker ps --format '{{.Names}}' | grep -q "^mft_db$"; then
-                    echo -e "${RED} Dependency $dep is not running${NC}"
-                    deps_ok=false
-                fi
-            done
-
-            if [ "$deps_ok" = false ]; then
-                echo -e "${YELLOW} Dependencies missing, creating them first...${NC}"
-                
-                # Create db first
-                if ! docker ps --format '{{.Names}}' | grep -q "^mft_db$"; then
-                    echo -e "${YELLOW} Creating db container...${NC}"
-                    docker compose up -d db
-                fi
-
-                # Wait for db to be healthy
-                echo -e "${YELLOW} Waiting for db to be healthy...${NC}"
-                local timeout=60
-                local elapsed=0
-                while [ $elapsed -lt $timeout ]; do
-                    if docker compose ps db --format json | grep -q '"Health":"healthy"'; then
-                        echo -e "${GREEN} db is healthy${NC}"
-                        break
-                    fi
-                    sleep 5
-                    elapsed=$((elapsed + 5))
-                    echo -n "."
-                done
-                echo ""
+            if ! docker ps --format '{{.Names}}' | grep -q "^mft_db$"; then
+                echo -e "${YELLOW} Dependency mft_db is not running, creating it first...${NC}"
+                docker compose up -d db
+                wait_for_health "mft_db" 120 || true
             fi
 
-            # Create display-api
             echo -e "${YELLOW} Creating mft-display-api container...${NC}"
             if docker compose up -d mft-display-api; then
                 echo -e "${GREEN} Display API created successfully${NC}"
@@ -679,7 +699,7 @@ test_display_api() {
     local attempt=1
 
     while [ $attempt -le $max_attempts ]; do
-        if curl -s -f "http://localhost:5003/health" &>/dev/null; then
+        if curl -s -f "http://localhost:5003/api/mft/display/health" &>/dev/null; then
             echo -e "${GREEN} Display API is healthy!${NC}"
             break
         else
@@ -694,21 +714,11 @@ test_display_api() {
         echo -e "${YELLOW} Check logs: docker compose logs mft-display-api${NC}"
     fi
 
-    # Show display-api logs
     echo -e "\n${YELLOW} Recent mft-display-api logs:${NC}"
     docker compose logs --tail=20 mft-display-api
 
-    # Test actual endpoints
-    echo -e "\n${YELLOW} Testing mft-display-api endpoints:${NC}"
-
-    # Test main endpoint
-    echo -e "\n${CYAN}GET /${NC}"
-    curl -s "http://localhost:5003/" | head -5 || echo -e "${RED} Failed to connect${NC}"
-
-    # Test health endpoint
-    echo -e "\n${CYAN}GET /health${NC}"
-    curl -s "http://localhost:5003/health" || echo -e "${RED} Failed to connect${NC}"
-    
+    echo -e "\n${CYAN}GET /api/mft/display/health${NC}"
+    curl -s "http://localhost:5003/api/mft/display/health" || echo -e "${RED} Failed to connect${NC}"
     echo ""
 }
 
@@ -717,7 +727,6 @@ check_prerequisites() {
     echo -e "\n${YELLOW} Checking required tools...${NC}"
     local missing_tools=0
 
-    # Check Docker
     if ! command -v docker &> /dev/null; then
         echo -e "${RED} Docker is not installed!${NC}"
         missing_tools=1
@@ -725,43 +734,43 @@ check_prerequisites() {
         echo -e "${GREEN} Docker found: $(docker --version 2>/dev/null | head -1)${NC}"
     fi
 
-    # Check Docker Compose
-    if ! command -v docker-compose &> /dev/null && ! docker compose version &> /dev/null; then
+    if ! docker compose version &> /dev/null; then
         echo -e "${RED} Docker Compose is not installed!${NC}"
         missing_tools=1
     else
         echo -e "${GREEN} Docker Compose found${NC}"
     fi
 
-    # Check curl (for API testing)
     if ! command -v curl &> /dev/null; then
         echo -e "${YELLOW} curl is not installed (needed for API testing)${NC}"
     fi
 
-    # Check for .env file
     if [ ! -f ".env" ]; then
-        echo -e "${YELLOW} .env file not found, will use .env.example if available${NC}"
+        echo -e "${YELLOW} .env file not found, will use defaults from docker-compose.yml${NC}"
     fi
 
-    # Check disk space (at least 10GB free)
     local available_space
     available_space=$(df -BG . | awk 'NR==2 {print $4}' | sed 's/G//')
     if [ "$available_space" -lt 10 ]; then
         echo -e "${YELLOW} Warning: Less than 10GB disk space available (${available_space}GB)${NC}"
     fi
-    
+
     if [ $missing_tools -eq 1 ]; then
         exit 1
     fi
 }
 
-# Function to show Available services and Useful commands
-show_next_steps() {    
+# Function to show available services and useful commands
+show_next_steps() {
     echo -e "\n${PURPLE} Available services:${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "  Airflow API:       ${GREEN}http://localhost:8080${NC}"
-    echo -e "  Upload API:        ${GREEN}http://localhost:5002${NC}"
-    echo -e "  Display API:       ${GREEN}http://localhost:5003${NC}"
+    echo -e "  BP Display API:    ${GREEN}http://localhost:5000${NC}"
+    echo -e "  Part History API:  ${GREEN}http://localhost:5001${NC}"
+    echo -e "  MFT Upload API:    ${GREEN}http://localhost:5002${NC}"
+    echo -e "  MFT Display API:   ${GREEN}http://localhost:5003${NC}"
+    echo -e "  MFT Modify API:    ${GREEN}http://localhost:5004${NC}"
+    echo -e "  BP Upload API:     ${GREEN}http://localhost:5005${NC}"
     echo -e "  Grafana:           ${GREEN}http://localhost:3000${NC} (admin/grafana)"
     echo -e "  Prometheus:        ${GREEN}http://localhost:9090${NC}"
     echo -e "  Loki:              ${GREEN}http://localhost:3100${NC}"
@@ -770,29 +779,28 @@ show_next_steps() {
 
     echo -e "\n${PURPLE} Useful commands:${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "  View all containers (even stopped):  ${GREEN}docker-compose ps -a${NC}"
-    echo -e "  View all logs:                       ${GREEN}docker-compose logs -f${NC}"
-    echo -e "  View single service logs:            ${GREEN}docker-compose logs -f <service-name>${NC}"
-    echo -e "  Test upload-api:                     ${GREEN}curl -F 'file=@data.xlsx' http://localhost:5002/upload-mft-excel${NC}"
-    echo -e "  Test display-api:                    ${GREEN}curl http://localhost:5003/health${NC}"
+    echo -e "  View all containers (even stopped):  ${GREEN}docker compose ps -a${NC}"
+    echo -e "  View all logs:                       ${GREEN}docker compose logs -f${NC}"
+    echo -e "  View single service logs:            ${GREEN}docker compose logs -f <service-name>${NC}"
+    echo -e "  Test upload-api:                     ${GREEN}curl -F 'file=@data.xlsx' http://localhost:5002/api/mft/upload${NC}"
+    echo -e "  Test display-api:                    ${GREEN}curl http://localhost:5003/api/mft/display/health${NC}"
+    echo -e "  Test modify-api:                     ${GREEN}curl http://localhost:5004/api/mft/modify/health${NC}"
+    echo -e "  Test part-history-api:               ${GREEN}curl http://localhost:5001/api/part/history/health${NC}"
+    echo -e "  Test bp-display-api:                 ${GREEN}curl http://localhost:5000/api/bp/display/health${NC}"
+    echo -e "  Test bp-upload-api:                  ${GREEN}curl http://localhost:5005/api/bp/upload/health${NC}"
     echo -e "  Test Loki:                           ${GREEN}curl http://localhost:3100/ready${NC}"
     echo -e "  Test Alloy:                          ${GREEN}curl http://localhost:12345/ready${NC}"
-    echo -e "  Query logs in Loki:                  ${GREEN}curl -G 'http://localhost:3100/loki/api/v1/query' --data-urlencode 'query={job=\"docker_logs\"}'${NC}"
-    echo -e "  Enter upload-api:                    ${GREEN}docker exec -it mft_upload_api bash${NC}"
-    echo -e "  Enter display-api:                   ${GREEN}docker exec -it mft_display_api bash${NC}"
     echo -e "  Enter airflow apiserver:             ${GREEN}docker exec -it airflow_apiserver bash${NC}"
     echo -e "  Enter airflow-cli:                   ${GREEN}docker compose run --rm airflow-cli${NC}"
     echo -e "  Enter database:                      ${GREEN}docker exec -it mft_db psql -U mft_user -d mft_db${NC}"
     echo -e "  Enter postgres:                      ${GREEN}docker exec -it airflow_db psql -U admin -d airflow${NC}"
     echo -e "  Enter redis:                         ${GREEN}docker exec -it airflow_redis redis-cli${NC}"
     echo -e "  Enter clamav:                        ${GREEN}docker exec -it clamav bash${NC}"
-    echo -e "  Enter loki:                          ${GREEN}docker exec -it loki sh${NC}"
-    echo -e "  Enter alloy:                         ${GREEN}docker exec -it alloy sh${NC}"
-    echo -e "  Stop everything:                     ${GREEN}docker-compose down${NC}"
-    echo -e "  Stop everything (with volumes):      ${GREEN}docker-compose down -v${NC}"
-    echo -e "  Create single service:               ${GREEN}docker-compose up -d <service-name>${NC}"
-    echo -e "  Rebuild single service:              ${GREEN}docker-compose up -d --build <service-name>${NC}"
-    echo -e "  Check service status:                ${GREEN}docker-compose ps <service-name>${NC}"
+    echo -e "  Stop everything:                     ${GREEN}docker compose down${NC}"
+    echo -e "  Stop everything (with volumes):      ${GREEN}docker compose down -v${NC}"
+    echo -e "  Create single service:               ${GREEN}docker compose up -d <service-name>${NC}"
+    echo -e "  Rebuild single service:              ${GREEN}docker compose up -d --build <service-name>${NC}"
+    echo -e "  Check service status:                ${GREEN}docker compose ps <service-name>${NC}"
 }
 
 # If the --show-steps argument is passed, we show only the steps and exit
@@ -805,11 +813,9 @@ fi
 main() {
     local exit_code=0
 
-    # Track execution time
     local start_time
     start_time=$(date +%s)
 
-    # Parse command line arguments
     local SKIP_PULL=false
     local SKIP_BUILD=false
     local SKIP_CREATE=false
@@ -861,16 +867,13 @@ main() {
         esac
     done
 
-    # Check prerequisites
     check_prerequisites
 
-    # Special mode: test display-api
     if [ "$TEST_DISPLAY" = true ]; then
         test_display_api
         exit $?
     fi
 
-    # Special mode: create only specific service
     if [ -n "$CREATE_ONLY" ]; then
         echo -e "\n${CYAN} Creating single service: $CREATE_ONLY${NC}"
         docker compose up -d "$CREATE_ONLY"
@@ -878,14 +881,14 @@ main() {
         exit $?
     fi
 
-    # Build local images (FIRST)
+    # STAGE 1: Build local images (FIRST, before any 'up')
     if [ "$SKIP_BUILD" = false ]; then
         build_local_images
     else
         echo -e "\n${YELLOW} Image build skipped${NC}"
     fi
 
-    # Sequential pull of remaining images (THEN)
+    # STAGE 2: Sequential pull of registry images
     if [ "$SKIP_PULL" = false ]; then
         if pull_images_sequentially; then
             echo -e "${GREEN} All images pulled successfully${NC}"
@@ -897,7 +900,7 @@ main() {
         echo -e "\n${YELLOW} Image pull skipped${NC}"
     fi
 
-    # Create containers sequentially
+    # STAGE 3: Create containers sequentially in dependency order
     if [ "$SKIP_CREATE" = false ]; then
         if create_containers_sequentially; then
             echo -e "${GREEN} All containers created successfully${NC}"
@@ -909,12 +912,10 @@ main() {
         echo -e "\n${YELLOW} Container creation skipped${NC}"
     fi
 
-    # Calculate execution time
     local end_time
     end_time=$(date +%s)
     local duration=$((end_time - start_time))
 
-    # Final message
     echo -e "\n${GREEN}========================================${NC}"
     if [ $exit_code -eq 0 ]; then
         echo -e "${GREEN} All operations completed successfully!${NC}"
@@ -924,7 +925,6 @@ main() {
     echo -e "${GREEN} Execution time: ${duration} seconds${NC}"
     echo -e "${YELLOW}========================================${NC}"
 
-    # Show next steps
     show_next_steps
 
     return $exit_code
