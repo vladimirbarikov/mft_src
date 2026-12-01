@@ -14,7 +14,7 @@ Key Features:
     - Column name standardization (lowercase conversion) for database compatibility
     - Automatic Chinese character detection and Pinyin conversion using pypinyin
     - Advanced text cleaning with camelCase splitting and number separation
-    - Basic text cleaning with Cyrillic to Latin character mapping
+    - Basic text cleaning with optional Cyrillic to Latin character mapping
     - Graceful fallback mechanisms with error handling at multiple levels
     - Comprehensive error handling and detailed logging at DEBUG and ERROR levels
 
@@ -31,7 +31,7 @@ Architecture:
 Dependencies:
     - Polars 1.32.3 for efficient DataFrame operations and type casting
     - PyPinyin 0.50.0+ for Chinese character to Pinyin conversion (optional fallback)
-    - Python 3.12.3+ for type hints and modern string handling
+    - Python 3.14.4+ for type hints and modern string handling
     - Standard library: re for regex operations, sys for path management, pathlib for paths
 
 Performance Considerations:
@@ -103,7 +103,7 @@ Module Functions:
 
 Text Processing Examples:    
     Input Text	            Function	            Output
-    "发动机供应商"	        pinyin_conversion	    "fa dong ji gong ying shang"
+    "发动机供应商"	         pinyin_conversion	    "fa dong ji gong ying shang"
     "engineMount-123"	    advanced_clean_text	   "engine mount 123"
     "UpperCamelCase"	    advanced_clean_text	   "upper camel case"
     "Hello, World!"	        basic_clean_text	   "hello world"
@@ -114,6 +114,7 @@ Text Processing Examples:
 
 Important Notes:
     - Cyrillic mapping in basic_clean_text() is LIMITED to 11 specific characters
+      and can be disabled via map_cyrillic=False for free-text columns
     - No function performs full Cyrillic-to-Latin transliteration
     - advanced_clean_text() ALWAYS converts to lowercase at the end
     - pinyin_conversion() requires optional pypinyin library
@@ -121,11 +122,11 @@ Important Notes:
     - All functions return original DataFrame if column not found
     - Empty strings become null in convert_to_string() only
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Polars 1.32.3, PyPinyin 0.55.0+
 Maintainer: PLD Engineering Center
 Created: 2025-10-25
-Last Modified: 2026-03-11
+Last Modified: 2026-12-01
 License: MIT
 Status: Production
 """
@@ -153,7 +154,9 @@ from config import get_logger
 logger = get_logger(__name__)
 
 
-def columns_to_lowercase(df: pl.DataFrame) -> pl.DataFrame:
+def columns_to_lowercase(
+    df: pl.DataFrame
+) -> pl.DataFrame:
     """
     Convert all column names to lowercase for database compatibility.
     
@@ -166,7 +169,10 @@ def columns_to_lowercase(df: pl.DataFrame) -> pl.DataFrame:
     return df.rename({col: col.lower() for col in df.columns})
 
 
-def convert_to_int64(df: pl.DataFrame, col: str) -> pl.DataFrame:
+def convert_to_int64(
+    df: pl.DataFrame,
+    col: str
+) -> pl.DataFrame:
     """
     Convert column to nullable Int64 with fallback string conversion.
     
@@ -217,7 +223,10 @@ def convert_to_int64(df: pl.DataFrame, col: str) -> pl.DataFrame:
     return df
 
 
-def convert_to_float(df: pl.DataFrame, col: str) -> pl.DataFrame:
+def convert_to_float(
+    df: pl.DataFrame,
+    col: str
+) -> pl.DataFrame:
     """
     Convert column to Float64 with 2-decimal rounding.
     
@@ -261,7 +270,10 @@ def convert_to_float(df: pl.DataFrame, col: str) -> pl.DataFrame:
     return df
 
 
-def convert_to_string(df: pl.DataFrame, col: str) -> pl.DataFrame:
+def convert_to_string(
+    df: pl.DataFrame,
+    col: str
+) -> pl.DataFrame:
     """
     Convert column to string (Utf8) with null preservation and empty string handling.
 
@@ -342,50 +354,70 @@ def convert_to_string(df: pl.DataFrame, col: str) -> pl.DataFrame:
     return df
 
 
-def basic_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
+def basic_clean_text(
+    df: pl.DataFrame,
+    col: str,
+    map_cyrillic: bool = True
+) -> pl.DataFrame:
     """
-    Apply basic text cleaning with special character removal, lowercase conversion,
-    and Cyrillic to Latin character mapping for visually similar characters.
-    
+    Apply basic text cleaning with lowercase conversion, space normalization,
+    and optional Cyrillic to Latin character mapping for visually similar characters.
+
     Performs the following operations in order:
         1. Converts text to lowercase
-        2. Maps visually similar Cyrillic characters to Latin equivalents 
+        2. Maps visually similar Cyrillic characters to Latin equivalents
            (e.g., Russian 'а', 'в', 'е', 'к', 'м', 'н', 'о', 'р', 'с', 'т', 'х')
+           — only when map_cyrillic=True
         3. Normalizes multiple spaces to single space
         4. Trims leading/trailing spaces
-    
+
     Note:
         - Assumes input text is already a string type
         - Only maps Cyrillic characters that look similar to Latin ones
+        - map_cyrillic=True is intended for identifiers and ENUM values
+          (part_number, box_type, workshop_code, ...)
+        - map_cyrillic=False is intended for free-text columns
+          (names, descriptions, comments) where Russian text must be preserved
         - Preserves None values (doesn't convert them)
         - Returns original DataFrame if column not found
-    
+
     Args:
         df: Input Polars DataFrame
         col: Column name containing text to clean
-        
+        map_cyrillic: If True, maps 11 Cyrillic look-alike characters to Latin;
+            if False, leaves Cyrillic characters untouched (default: True)
+
     Returns:
-        DataFrame with cleaned text containing only:
-        - Latin letters (from mapped Cyrillic characters)
-        - Numbers (preserved)
-        - Single spaces between words
+        DataFrame with cleaned text:
+        - lowercase, single spaces, trimmed
+        - Cyrillic characters mapped to Latin only if map_cyrillic=True
         - Original None values preserved
-        
+
     Examples:
-        >>> import polars as pl        
-        >>> # Cleaning user input data
+        >>> import polars as pl
         >>> df = pl.DataFrame({'user_input': [
-        ...     'техт',                        # Cyrillic
+        ...     'техт',                        # Cyrillic look-alikes
         ...     '  multiple   spaces  ',       # Extra spaces
         ... ]})
         >>> basic_clean_text(df, 'user_input')
-        shape: (4, 1)
+        shape: (2, 1)
         ┌─────────────────┐
         │ user_input      │
         │ ---             │
         │ str             │
         ╞═════════════════╡
-        │ text            │  # Cyrillic mapped
+        │ text            │  # Cyrillic mapped (map_cyrillic=True)
+        │ multiple spaces │  # Spaces normalized and trimmed
+        └─────────────────┘
+
+        >>> basic_clean_text(df, 'user_input', map_cyrillic=False)
+        shape: (2, 1)
+        ┌─────────────────┐
+        │ user_input      │
+        │ ---             │
+        │ str             │
+        ╞═════════════════╡
+        │ техт            │  # Cyrillic preserved
         │ multiple spaces │  # Spaces normalized and trimmed
         └─────────────────┘
     """
@@ -417,9 +449,14 @@ def basic_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
             pl.col(col)
             # Convert text to lowercase for consistent mapping
             .str.to_lowercase()
-            # Map Cyrillic characters to visually similar Latin ones
+            # Map Cyrillic look-alikes to Latin; skipped for free-text
+            # columns (map_cyrillic=False) to preserve Russian text
             .map_elements(
-                lambda x: x.translate(trans_table) if x is not None else None,
+                lambda x: (
+                    x.translate(trans_table)
+                    if (map_cyrillic and x is not None)
+                    else x
+                ),
                 return_dtype=pl.Utf8
             )
             # Normalize multiple spaces to single space
@@ -450,7 +487,11 @@ def basic_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
     return df
 
 
-def advanced_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
+def advanced_clean_text(
+    df: pl.DataFrame,
+    col: str,
+    map_cyrillic: bool = True
+) -> pl.DataFrame:
     """
     Apply advanced text cleaning with camelCase splitting and number separation.
     
@@ -466,12 +507,15 @@ def advanced_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
     Note:
         - Assumes input text is already a string type
         - Preserves None values (doesn't convert them)
-        - Falls back to basic_clean_text() on processing errors only
+        - Falls back to basic_clean_text(map_cyrillic=map_cyrillic) on
+          processing errors only
         - Returns original DataFrame if column not found
     
     Args:
         df: Input Polars DataFrame
         col: Column name containing text to clean
+        map_cyrillic: Passed through to the basic_clean_text() fallback;
+            False preserves Cyrillic in free-text columns (default: True)
         
     Returns:
         DataFrame with cleaned text containing only:
@@ -539,7 +583,7 @@ def advanced_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
         # Processing errors - column exists but data can't be processed
         logger.error("Advanced text cleaning failed for column '%s': %s", col, e)
         logger.info("Falling back to basic_clean_text for column '%s'", col)
-        df = basic_clean_text(df, col)
+        df = basic_clean_text(df, col, map_cyrillic=map_cyrillic)
         return df
 
     except Exception as unexpected_error:
@@ -547,13 +591,16 @@ def advanced_clean_text(df: pl.DataFrame, col: str) -> pl.DataFrame:
         logger.error("Unexpected error in advanced text cleaning for column '%s': %s",
                     col, unexpected_error, exc_info=True)
         logger.info("Falling back to basic_clean_text for column '%s' due to unexpected error", col)
-        df = basic_clean_text(df, col)
+        df = basic_clean_text(df, col, map_cyrillic=map_cyrillic)
         return df
 
     return df
 
 
-def pinyin_conversion(df: pl.DataFrame, col: str) -> pl.DataFrame:
+def pinyin_conversion(
+    df: pl.DataFrame,
+    col: str
+) -> pl.DataFrame:
     """
     Convert Chinese characters in a text column to Pinyin (phonetic transcription).
     
@@ -690,7 +737,11 @@ def pinyin_conversion(df: pl.DataFrame, col: str) -> pl.DataFrame:
     return df
 
 
-def parse_dimensions(df: pl.DataFrame, source_col: str, prefix: str) -> pl.DataFrame:
+def parse_dimensions(
+    df: pl.DataFrame,
+    source_col: str,
+    prefix: str
+) -> pl.DataFrame:
     """
     Parse dimension string "LENGTHxWIDTHxHEIGHT" into separate columns.
     
