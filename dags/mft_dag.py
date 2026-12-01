@@ -76,11 +76,11 @@ Integration with Upload API:
     - file_size: Size in bytes
     - sheets: List of sheets in file
 
-Version: 2.2.0
+Version: 2.2.1
 Compatibility: Python 3.14.4+, Apache Airflow 3.0.6+
 Maintainer: PLD Engineering Center
 Created: 2025-01-19
-Last Modified: 2026-11-25
+Last Modified: 2026-12-01
 Status: Production Ready
 License: MIT
 """
@@ -231,8 +231,8 @@ def mft_etl_pipeline():
 
         logger.info("Extracting main data from memory (streaming mode)")
 
-        # Pass bytes directly to create_main_df (streaming mode)
-        main_df = create_main_df(file_content)
+        # Pass bytes directly to create_main_df (streaming mode, fixed sheet)
+        main_df = create_main_df(file_content, sheet_name='mft')
 
         logger.info(
             "Successfully extracted main data.\n"
@@ -932,7 +932,8 @@ def mft_etl_pipeline():
         # Apply converting and cleaninig text
         for col in str_cols:
             supplier_df = convert_to_string(supplier_df, col)
-            supplier_df = advanced_clean_text(supplier_df, col)
+            # Free-text columns: preserve Cyrillic (protects the basic fallback)
+            supplier_df = advanced_clean_text(supplier_df, col, map_cyrillic=False)
             supplier_df = pinyin_conversion(supplier_df, col)
 
         # Apply converting and basic cleaning text to LOCALIZATION as it is ENUM ('yes', 'no')
@@ -1012,7 +1013,8 @@ def mft_etl_pipeline():
         str_cols = ['PART_NAME', 'SUPPLIER_NAME']
         for col in str_cols:
             part_df = convert_to_string(part_df, col)
-            part_df = advanced_clean_text(part_df, col)
+            # Free-text columns: preserve Cyrillic (protects the basic fallback)
+            part_df = advanced_clean_text(part_df, col, map_cyrillic=False)
             part_df = pinyin_conversion(part_df, col)
 
         # Converting weight to float with 2 decimal places
@@ -1465,10 +1467,11 @@ def mft_etl_pipeline():
         # Drop rows where all values are missing/NaN
         line_df = line_df.filter(pl.any_horizontal(pl.all().is_not_null()))
 
-        # Apply converting and cleaninig text
+        # Apply converting and cleaninig text;
+        # LINE_NAME is free text - Cyrillic is preserved
         for col in LINE_COLS:
             line_df = convert_to_string(line_df, col)
-            line_df = basic_clean_text(line_df, col)
+            line_df = basic_clean_text(line_df, col, map_cyrillic=col != 'LINE_NAME')
 
         # Validate ENUM columns (WORKSHOP_CODE) against database ENUM values
         line_df = enum_validate_all(line_df)
@@ -1533,10 +1536,11 @@ def mft_etl_pipeline():
         # Drop rows where all values are missing/NaN
         color_df = color_df.filter(pl.any_horizontal(pl.all().is_not_null()))
 
-        # Apply converting and cleaning text (basic_clean_text lowercases values)
+        # Apply converting and cleaning text (basic_clean_text lowercases values);
+        # COLOR_NAME is free text - Cyrillic is preserved
         for col in COLOR_COLS:
             color_df = convert_to_string(color_df, col)
-            color_df = basic_clean_text(color_df, col)
+            color_df = basic_clean_text(color_df, col, map_cyrillic=col != 'COLOR_NAME')
 
         # Drop placeholder rows until real colors are provided
         color_df = color_df.filter(pl.col('COLOR_CODE') != 'no data')
