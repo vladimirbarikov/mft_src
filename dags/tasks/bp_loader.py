@@ -169,7 +169,7 @@ Logging:
     - ERROR level: Failed breakpoints with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.5.0
+Version: 1.5.1
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-08-11
 Last Modified: 2026-12-02
@@ -632,7 +632,8 @@ class EntityService:
 
         Args:
             color_code: Color code
-            color_name: Color name (stored when creating, optional)
+            color_name: Color name (stored when creating, optional;
+                        'no data' is never written to name columns)
             lang: Name language — 'ru' (color_name_ru, used by bp_dag)
                   or 'ch' (color_name_ch, used by bp_interaction_api)
 
@@ -662,7 +663,7 @@ class EntityService:
                 logger.warning("Unsupported color name language: %s", lang)
                 return None
 
-            if color_name:
+            if color_name and color_name != 'no data':
                 values[f'color_name_{lang}'] = color_name
 
             result = _insert_with_returning(
@@ -823,7 +824,8 @@ class EntityService:
 
         Args:
             code: Line code
-            name: Line name (optional)
+            name: Line name (optional; 'no data' is never written
+                  to name columns)
             workshop_code: Workshop code
             workshop_name: Workshop name (passed to ensure_workshop if the
                            workshop needs to be created)
@@ -861,7 +863,7 @@ class EntityService:
                 return None
 
             values: Dict[str, Any] = {'line_code': code, 'workshop_id': workshop_id}
-            if name:
+            if name and name != 'no data':
                 values[f'line_name_{lang}'] = name
 
             result = _insert_with_returning(
