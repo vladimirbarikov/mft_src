@@ -10,11 +10,11 @@ ETL (Extract, Transform, Load) pipeline for technical changes of parts data (Bre
 The pipeline processes Excel-based technical changes of parts data, transforms it, 
 and loads it into a PostgreSQL database with proper referential integrity.
 
-Version: 2.1.0
+Version: 2.2.0
 Compatibility: Python 3.14.4+, Apache Airflow 3.0.6+
 Maintainer: PLD Engineering Center
 Created: 2026-08-04
-Last Modified: 2026-12-01
+Last Modified: 2026-12-02
 Status: Production Ready
 License: MIT
 """
@@ -423,6 +423,13 @@ def bp_etl_pipeline():
 
         # Convert all column names to lowercase
         transformed_breakpoint_df = columns_to_lowercase(breakpoint_df)
+
+        # Language-split columns (database v2.3.0): the breakpoint_data
+        # source file is already translated into Russian
+        transformed_breakpoint_df = transformed_breakpoint_df.rename({
+            'description': 'description_ru',
+            'solution': 'solution_ru',
+        })
 
         # Validate ENUM columns ('status', 'bom_product_code') AFTER cleaning
         transformed_breakpoint_df = enum_validate_all(transformed_breakpoint_df)
