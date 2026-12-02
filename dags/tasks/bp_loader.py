@@ -81,7 +81,7 @@ Action Type Logic:
             * (new_part_id = new_part_id, old_part_id = NULL) - ADD
 
 Entity Creation:
-    - Supplier: Created if not exists (by supplier_name)
+    - Supplier: Created if not exists (by supplier_name_en / supplier_name_ch, database v2.3.0)
     - Workshop: Created if not exists (by workshop_code)
     - Line: Created if not exists (by line_code), requires workshop
     - Box: Created if not exists (by type, length, width, height)
@@ -169,10 +169,10 @@ Logging:
     - ERROR level: Failed breakpoints with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.4.0
+Version: 1.5.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-08-11
-Last Modified: 2026-12-01
+Last Modified: 2026-12-02
 License: MIT
 Status: Development
 """
@@ -622,16 +622,19 @@ class EntityService:
         self,
         color_code: str,
         color_name: Optional[str] = None,
+        lang: str = 'ru',
     ) -> Optional[str]:
         """
         Create or retrieve color_id.
 
         Lookup by color_code; if not found, a new color is created.
-        color_code and color_name are both unique in color_data.
+        color_code and both name columns are unique in color_data.
 
         Args:
             color_code: Color code
             color_name: Color name (stored when creating, optional)
+            lang: Name language — 'ru' (color_name_ru, used by bp_dag)
+                  or 'ch' (color_name_ch, used by bp_interaction_api)
 
         Returns:
             color_id or None
@@ -654,8 +657,13 @@ class EntityService:
 
             # If not found - create new (WRITE)
             values: Dict[str, Any] = {'color_code': color_code}
+
+            if lang not in ('ch', 'ru'):
+                logger.warning("Unsupported color name language: %s", lang)
+                return None
+
             if color_name:
-                values['color_name'] = color_name
+                values[f'color_name_{lang}'] = color_name
 
             result = _insert_with_returning(
                 self.connection,
@@ -677,7 +685,12 @@ class EntityService:
             logger.error("Error ensuring color %s: %s", color_code, e)
             return None
 
-    def ensure_supplier(self, name: str, localization: str = 'no data') -> Optional[str]:
+    def ensure_supplier(
+        self,
+        name: str,
+        localization: str = 'no data',
+        lang: str = 'en',
+    ) -> Optional[str]:
         """
         Create or retrieve supplier_id.
 
@@ -686,6 +699,8 @@ class EntityService:
         Args:
             name: Supplier name
             localization: Supplier localization (default: 'no data')
+            lang: Name language — 'en' (supplier_name_en, used by bp_dag)
+                  or 'ch' (supplier_name_ch, used by bp_interaction_api)
 
         Returns:
             supplier_id or None
@@ -693,20 +708,24 @@ class EntityService:
         if not name or name == 'no data':
             return None
 
-        cache_key = f"{name}|{localization}"
+        if lang not in ('ch', 'en'):
+            logger.warning("Unsupported supplier name language: %s", lang)
+            return None
+
+        cache_key = f"{lang}|{name}|{localization}"
         if cache_key in self._supplier_cache:
             return self._supplier_cache[cache_key]
 
         try:
             # First check via mapper (READ-ONLY)
-            supplier_id = self.mapper.get_supplier_id_by_name(name)
+            supplier_id = self.mapper.get_supplier_id_by_name(name, lang=lang)
             if supplier_id:
                 self._supplier_cache[cache_key] = supplier_id
                 return supplier_id
 
             # If not found - create new (WRITE)
             values: Dict[str, Any] = {
-                'supplier_name': name,
+                f'supplier_name_{lang}': name,
                 'localization': localization
             }
 
@@ -715,7 +734,7 @@ class EntityService:
                 SupplierData,
                 values,
                 SupplierData.supplier_id,
-                ['supplier_name']
+                [f'supplier_name_{lang}']
             )
 
             if result:
@@ -794,7 +813,8 @@ class EntityService:
         code: str,
         name: Optional[str],
         workshop_code: str,
-        workshop_name: Optional[str] = None
+        workshop_name: Optional[str] = None,
+        lang: str = 'en',
     ) -> Optional[str]:
         """
         Create or retrieve line_id.
@@ -807,6 +827,8 @@ class EntityService:
             workshop_code: Workshop code
             workshop_name: Workshop name (passed to ensure_workshop if the
                            workshop needs to be created)
+            lang: Name language — 'en' (line_name_en, used by bp_dag)
+                  or 'ch' (line_name_ch, used by bp_interaction_api)
 
         Returns:
             line_id or None
@@ -815,6 +837,10 @@ class EntityService:
             return None
 
         if code == 'no data' or workshop_code == 'no data':
+            return None
+
+        if lang not in ('ch', 'en'):
+            logger.warning("Unsupported line name language: %s", lang)
             return None
 
         cache_key = f"{code}|{workshop_code}"
@@ -836,7 +862,7 @@ class EntityService:
 
             values: Dict[str, Any] = {'line_code': code, 'workshop_id': workshop_id}
             if name:
-                values['line_name'] = name
+                values[f'line_name_{lang}'] = name
 
             result = _insert_with_returning(
                 self.connection,
@@ -1016,8 +1042,8 @@ class EntityService:
         batch_plan: Optional[str] = None,
         batch_fact: Optional[str] = None,
         batch_feedback: Optional[str] = None,
-        description: Optional[str] = None,
-        solution: Optional[str] = None,
+        description_ru: Optional[str] = None,
+        solution_ru: Optional[str] = None,
         comments: Optional[str] = None,
         change_domain: Optional[str] = None,
         change_nature: Optional[str] = None,
@@ -1032,8 +1058,8 @@ class EntityService:
             batch_plan: Batch plan
             batch_fact: Batch fact
             batch_feedback: Batch feedback
-            description: Description
-            solution: Solution
+            description_ru: Change description (Russian)
+            solution_ru: Change solution (Russian)
             comments: Additional comments
             change_domain: WHAT changed (from classifier)
             change_nature: WHY it changed (from classifier)
@@ -1073,17 +1099,17 @@ class EntityService:
                 'breakpoint_date': change_date,
             }
 
-            # Excel data (description and solution)
+            # Excel data (description_ru and solution_ru)
             if batch_plan and batch_plan.strip():
                 values['batch_plan'] = batch_plan.strip()
             if batch_fact and batch_fact.strip():
                 values['batch_fact'] = batch_fact.strip()
             if batch_feedback and batch_feedback.strip():
                 values['batch_feedback'] = batch_feedback.strip()
-            if description and description.strip():
-                values['description'] = description.strip()
-            if solution and solution.strip():
-                values['solution'] = solution.strip()
+            if description_ru and description_ru.strip():
+                values['description_ru'] = description_ru.strip()
+            if solution_ru and solution_ru.strip():
+                values['solution_ru'] = solution_ru.strip()
             if comments and comments.strip():
                 values['comments'] = comments.strip()
 
@@ -1127,6 +1153,7 @@ class EntityService:
         part_name: Optional[str] = None,
         supplier_id: Optional[str] = None,
         part_weight_kg: Optional[float] = None,
+        lang: str = 'ru'
     ) -> Optional[Dict[str, Any]]:
         """
         Get existing part or create new one (version 1).
@@ -1138,6 +1165,7 @@ class EntityService:
             part_name: Part name (optional)
             supplier_id: Supplier ID (optional)
             part_weight_kg: Part weight in kg (optional)
+            lang: 'ru' (part_name_ru, used by bp_dag) or 'ch' (part_name_ch, used by bp_interaction_api)
 
         Returns:
             Part info dict with part_id, original_part_id, version_number, is_new
@@ -1147,6 +1175,10 @@ class EntityService:
 
         if part_number in self._part_cache:
             return self._part_cache[part_number]
+
+        if lang not in ('ch', 'ru'):
+            logger.warning("Unsupported part name language: %s", lang)
+            return None
 
         try:
             # First check via mapper (READ-ONLY)
@@ -1175,7 +1207,7 @@ class EntityService:
                 'version_number': 1,
             }
             if part_name:
-                values['part_name'] = part_name
+                values[f'part_name_{lang}'] = part_name
             if supplier_id:
                 values['supplier_id'] = supplier_id
             if part_weight_kg is not None:
@@ -1225,6 +1257,7 @@ class EntityService:
         part_name: Optional[str] = None,
         supplier_id: Optional[str] = None,
         part_weight_kg: Optional[float] = None,
+        lang: str = 'ru'
     ) -> Optional[str]:
         """
         Create a new version of an existing part with locking.
@@ -1235,11 +1268,16 @@ class EntityService:
             part_name: Part name (optional)
             supplier_id: Supplier ID (optional)
             part_weight_kg: Part weight in kg (optional)
+            lang: 'ru' (part_name_ru, used by bp_dag) or 'ch' (part_name_ch, used by bp_interaction_api)
 
         Returns:
             New part_id or None
         """
         if not part_number or not original_part_id:
+            return None
+
+        if lang not in ('ch', 'ru'):
+            logger.warning("Unsupported part name language: %s", lang)
             return None
 
         try:
@@ -1271,7 +1309,7 @@ class EntityService:
                 'version_number': new_version,
             }
             if part_name:
-                values['part_name'] = part_name
+                values[f'part_name_{lang}'] = part_name
             if supplier_id:
                 values['supplier_id'] = supplier_id
             if part_weight_kg is not None:
@@ -1755,7 +1793,7 @@ def _create_part_relations(
         # Create/check Line
         line_id = None
         if workcenter_no and workshop_code:
-            line_id = service.ensure_line(workcenter_no, workcenter_name, workshop_code, workshop_name)
+            line_id = service.ensure_line(workcenter_no, workcenter_name, workshop_code, workshop_name, lang='en')
             if not line_id:
                 logger.error("Failed to ensure line: %s", workcenter_no)
 
@@ -1799,7 +1837,7 @@ def _create_part_relations(
         # as box/pallet: failed ensure_color skips the relation, a failed
         # junction insert fails the part)
         if color_code and color_code != 'no data':
-            color_id = service.ensure_color(color_code, color_name)
+            color_id = service.ensure_color(color_code, color_name, lang='ru')
             if not color_id:
                 logger.error("Failed to ensure color: %s", color_code)
             elif not service.ensure_part_to_color(part_id, color_id):
@@ -1857,7 +1895,7 @@ def _process_add_action(
         # Get supplier_id via service (creates if not exists)
         supplier_id = None
         if supplier_name_after:
-            supplier_id = service.ensure_supplier(supplier_name_after, localization_after)
+            supplier_id = service.ensure_supplier(supplier_name_after, localization_after, lang='en')
             if not supplier_id:
                 logger.warning("Could not create/find supplier %s", supplier_name_after)
 
@@ -1867,6 +1905,7 @@ def _process_add_action(
             part_name_after,
             supplier_id,
             part_weight_kg=_get_record_value(record, 'part_weight_kg_after'),
+            lang='ru',
         )
         if not part_info:
             logger.error("Failed to create/get part %s", part_number_after)
@@ -1973,7 +2012,7 @@ def _process_delete_action(
         # Resolve before-supplier (READ-ONLY lookup, no creation)
         supplier_id = None
         if supplier_name_before:
-            supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before)
+            supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before, lang='en')
 
         # Deactivate part for model (only for specified model)
         if not service.deactivate_part_for_model(part_id, model_id, breakpoint_id):
@@ -2073,7 +2112,7 @@ def _process_update_action(
         # Get supplier_id via service (creates if not exists)
         supplier_id = None
         if supplier_name_after:
-            supplier_id = service.ensure_supplier(supplier_name_after, localization_after)
+            supplier_id = service.ensure_supplier(supplier_name_after, localization_after, lang='en')
             if not supplier_id:
                 logger.warning("Could not create/find supplier %s", supplier_name_after)
 
@@ -2084,6 +2123,7 @@ def _process_update_action(
             part_name_after,
             supplier_id,
             part_weight_kg=_get_record_value(record, 'part_weight_kg_after'),
+            lang='ru',
         )
 
         if not new_part_id:
@@ -2201,7 +2241,7 @@ def _process_replace_action(
         # Resolve before-supplier (READ-ONLY lookup, no creation)
         supplier_id = None
         if supplier_name_before:
-            supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before)
+            supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before, lang='en')
 
         # Deactivate old part for model
         if not service.deactivate_part_for_model(old_part_id, model_id, breakpoint_id):
@@ -2287,12 +2327,22 @@ def _process_single_breakpoint(
             service = EntityService(connection, mapper)
 
             # ===== CLASSIFICATION: Collect changes from records =====
+            # Record fields are language-neutral; FIELD_TO_DOMAIN (config
+            # v2.3.0) uses DB column names. bp_dag path: supplier names are
+            # English, part names are Russian.
+            classification_fields = {
+                'supplier_name': 'supplier_name_en',
+                'box_type': 'box_type',
+                'line_code': 'line_code',
+                'configuration': 'configuration',
+                'part_weight_kg': 'part_weight_kg',
+                'part_name': 'part_name_ru',
+                'localization': 'localization',
+            }
             changes = {}
             for record in change_records:
                 # Collect fields that changed
-                for field in ['supplier_name', 'box_type', 'line_code',
-                              'configuration', 'part_weight_kg', 'part_name',
-                              'localization']:
+                for field, domain_field in classification_fields.items():
                     # Check both 'before' and 'after' variants
                     before_val = record.get(f'{field}_before')
                     after_val = record.get(f'{field}_after')
@@ -2302,12 +2352,12 @@ def _process_single_breakpoint(
                         # For ADD: before is None, after has value
                         # For UPDATE/REPLACE: both may have values
                         if before_val is None or before_val != after_val:
-                            changes[field] = after_val
+                            changes[domain_field] = after_val
 
                     # Also check direct field names (for compatibility)
                     direct_val = record.get(field)
-                    if direct_val is not None and field not in changes:
-                        changes[field] = direct_val
+                    if direct_val is not None and domain_field not in changes:
+                        changes[domain_field] = direct_val
 
             # ===== APPLY CLASSIFICATION =====
             # For automatic changes from Excel, current_attrs is empty
@@ -2328,8 +2378,8 @@ def _process_single_breakpoint(
                 batch_plan=breakpoint_record.get('batch_plan'),
                 batch_fact=breakpoint_record.get('batch_fact'),
                 batch_feedback=breakpoint_record.get('batch_feedback'),
-                description=breakpoint_record.get('description'),
-                solution=breakpoint_record.get('solution'),
+                description_ru=breakpoint_record.get('description_ru'),
+                solution_ru=breakpoint_record.get('solution_ru'),
                 comments=breakpoint_record.get('comments'),
                 change_domain=domain,
                 change_nature=nature,
