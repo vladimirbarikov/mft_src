@@ -76,11 +76,11 @@ Integration with Upload API:
     - file_size: Size in bytes
     - sheets: List of sheets in file
 
-Version: 2.2.1
+Version: 2.3.0
 Compatibility: Python 3.14.4+, Apache Airflow 3.0.6+
 Maintainer: PLD Engineering Center
 Created: 2025-01-19
-Last Modified: 2026-12-01
+Last Modified: 2026-12-02
 Status: Production Ready
 License: MIT
 """
@@ -949,6 +949,12 @@ def mft_etl_pipeline():
         # Convert all column names to lowercase
         transformed_supplier_df = columns_to_lowercase(transformed_supplier_df)
 
+        # Language-split columns (database v2.3.0):
+        # MFT supplier names are English
+        transformed_supplier_df = transformed_supplier_df.rename({
+            'supplier_name': 'supplier_name_en',
+        })
+
         logger.info(
             "Successfully transformed supplier data.\n"
             "Shape: %d rows, %d columns.\n"
@@ -1025,6 +1031,14 @@ def mft_etl_pipeline():
 
         # Convert all column names to lowercase
         transformed_part_df = columns_to_lowercase(transformed_part_df)
+
+        # Language-split columns (database v2.3.0): MFT part names are
+        # Russian, supplier names are English (resolved to supplier_id
+        # by mft_loader)
+        transformed_part_df = transformed_part_df.rename({
+            'part_name': 'part_name_ru',
+            'supplier_name': 'supplier_name_en',
+        })
 
         logger.info(
             "Successfully transformed part data.\n"
@@ -1482,6 +1496,12 @@ def mft_etl_pipeline():
         # Convert all column names to lowercase
         transformed_line_df = columns_to_lowercase(transformed_line_df)
 
+        # Language-split columns (database v2.3.0):
+        # MFT line names are English
+        transformed_line_df = transformed_line_df.rename({
+            'line_name': 'line_name_en',
+        })
+
         logger.info(
             "Successfully transformed line data.\n"
             "Shape: %d rows, %d columns.\n"
@@ -1550,6 +1570,12 @@ def mft_etl_pipeline():
 
         # Convert all column names to lowercase
         transformed_color_df = columns_to_lowercase(transformed_color_df)
+
+        # Language-split columns (database v2.3.0):
+        # MFT color names are Russian
+        transformed_color_df = transformed_color_df.rename({
+            'color_name': 'color_name_ru',
+        })
 
         logger.info(
             "Successfully transformed color data.\n"
