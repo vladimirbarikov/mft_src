@@ -17,6 +17,8 @@ Key Features:
     - Support for multiple input formats (dict, tuple, list)
     - Consistent packaging number generation matching database triggers
     - Independent from MFT mapper (no circular imports)
+    - Language-aware supplier lookup (supplier_name_ch / supplier_name_en,
+      database v2.3.0); default 'en' preserves bp_dag behavior
 
 Configuration Source:
     This module is self-contained: no constants from columns_config.py
@@ -171,11 +173,11 @@ Comparison with MFT Mapper:
     | Complexity          | Low                         | Low (same as MFT)            |
     | Entity types        | MFT entities                | BP entities                  |
 
-Version: 1.1.0
+Version: 1.2.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-11
-Last Modified: 2026-11-26
+Last Modified: 2026-12-02
 License: MIT
 Status: Development
 """
@@ -237,8 +239,9 @@ class BPObjectMapper:
     """
     # Configuration with table names
     COLUMN_TO_MODEL = {
-        # Supplier mappings
-        'supplier_name': (SupplierData, 'supplier_name', 'supplier_id'),
+        # Supplier mappings (language-split columns, database v2.3.0)
+        'supplier_name_ch': (SupplierData, 'supplier_name_ch', 'supplier_id'),
+        'supplier_name_en': (SupplierData, 'supplier_name_en', 'supplier_id'),
         'supplier_id': (SupplierData, 'supplier_id', 'supplier_id'),
 
         # Part mappings
@@ -655,7 +658,10 @@ class BPObjectMapper:
             self._cached_mappings[cache_key] = {}
 
     # ========== SPECIALIZED GETTER METHODS FOR BP ==========
-    def get_breakpoint_id(self, breakpoint_number: str) -> Optional[str]:
+    def get_breakpoint_id(
+            self,
+            breakpoint_number: str
+        ) -> Optional[str]:
         """
         Get breakpoint_id from breakpoint_number.
         
@@ -667,7 +673,10 @@ class BPObjectMapper:
         """
         return self.get_id('breakpoint_number', breakpoint_number)
 
-    def get_part_id_by_number(self, part_number: str) -> Optional[str]:
+    def get_part_id_by_number(
+            self,
+            part_number: str
+        ) -> Optional[str]:
         """
         Get part_id from part_number.
         
@@ -679,7 +688,10 @@ class BPObjectMapper:
         """
         return self.get_id('part_number', part_number)
 
-    def get_model_id_by_code(self, model_code: str) -> Optional[str]:
+    def get_model_id_by_code(
+            self,
+            model_code: str
+        ) -> Optional[str]:
         """
         Get model_id from model_code.
         
@@ -691,7 +703,10 @@ class BPObjectMapper:
         """
         return self.get_id('model_code', model_code)
 
-    def get_model_ids_by_bom_product(self, bom_product_code: str) -> list[str]:
+    def get_model_ids_by_bom_product(
+            self,
+            bom_product_code: str
+        ) -> list[str]:
         """
         Get ALL model_ids for a bom_product_code.
 
@@ -715,7 +730,10 @@ class BPObjectMapper:
 
         return list(self._cached_mappings[cache_key].get(str(bom_product_code), []))
 
-    def _load_bom_product_mapping(self, cache_key: str):
+    def _load_bom_product_mapping(
+            self,
+            cache_key: str
+        ):
         """
         Load bom_product_code -> [model_id, ...] mapping.
 
@@ -817,19 +835,31 @@ class BPObjectMapper:
             self._cached_mappings[cache_key] = []
             return []
 
-    def get_supplier_id_by_name(self, supplier_name: str) -> Optional[str]:
+    def get_supplier_id_by_name(
+            self,
+            supplier_name: str,
+            lang: str = 'en'
+        ) -> Optional[str]:
         """
-        Get supplier_id from supplier_name.
-        
+        Get supplier_id from supplier name in the given language.
+
         Args:
             supplier_name: Supplier name (e.g., 'Acme Corp')
-            
+            lang: Name language — 'en' (supplier_name_en, used by bp_dag)
+                  or 'ch' (supplier_name_ch, used by bp_interaction_api)
+
         Returns:
             supplier_id as string or None if not found
         """
-        return self.get_id('supplier_name', supplier_name)
+        if lang not in ('ch', 'en'):
+            logger.warning("Unsupported supplier name language: %s", lang)
+            return None
+        return self.get_id(f'supplier_name_{lang}', supplier_name)
 
-    def get_workshop_id_by_code(self, workshop_code: str) -> Optional[str]:
+    def get_workshop_id_by_code(
+            self,
+            workshop_code: str
+        ) -> Optional[str]:
         """
         Get workshop_id from workshop_code.
         
@@ -841,7 +871,10 @@ class BPObjectMapper:
         """
         return self.get_id('workshop_code', workshop_code)
 
-    def get_line_id_by_code(self, line_code: str) -> Optional[str]:
+    def get_line_id_by_code(
+            self,
+            line_code: str
+        ) -> Optional[str]:
         """
         Get line_id from line_code.
         
@@ -853,7 +886,10 @@ class BPObjectMapper:
         """
         return self.get_id('line_code', line_code)
 
-    def get_configuration_id(self, configuration: str) -> Optional[str]:
+    def get_configuration_id(
+            self,
+            configuration: str
+        ) -> Optional[str]:
         """
         Get configuration_id from configuration name.
         
@@ -917,11 +953,15 @@ class BPObjectMapper:
             self._load_mapping(BreakpointData, 'breakpoint_number', 'breakpoint_id', cache_key)
         return self._cached_mappings[cache_key]
 
-    def get_supplier_mapping(self) -> dict[str, Any]:
-        """Get supplier_name → supplier_id mapping."""
-        cache_key = "SupplierData_supplier_name"
+    def get_supplier_mapping(self, lang: str = 'en') -> dict[str, Any]:
+        """Get supplier_name_<lang> → supplier_id mapping ('en' or 'ch')."""
+        if lang not in ('ch', 'en'):
+            logger.warning("Unsupported supplier name language: %s", lang)
+            return {}
+        column = f'supplier_name_{lang}'
+        cache_key = f"SupplierData_{column}"
         if cache_key not in self._cached_mappings:
-            self._load_mapping(SupplierData, 'supplier_name', 'supplier_id', cache_key)
+            self._load_mapping(SupplierData, column, 'supplier_id', cache_key)
         return self._cached_mappings[cache_key]
 
     def get_part_mapping(self) -> dict[str, Any]:
