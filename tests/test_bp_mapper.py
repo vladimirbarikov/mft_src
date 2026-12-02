@@ -9,11 +9,15 @@ access patterns used by BPObjectMapper:
     - session.execute(select(...))          (batch-based model resolution)
       .scalars().all()
 
+Covers bp_mapper v1.2.0 supplier language columns (database v2.3.0):
+    get_supplier_id_by_name() / get_supplier_mapping() take lang
+    ('en' -> supplier_name_en, 'ch' -> supplier_name_ch).
+
 Run:  pytest tests/test_bp_mapper.py --no-cov -v
 
-Version: 1.0.1
+Version: 1.1.0
 Created: 2026-11-26
-Last Modified: 2026-11-27
+Last Modified: 2026-12-02
 """
 from pathlib import Path
 import sys
@@ -357,6 +361,48 @@ class TestSpecializedGetters:
         assert mapper.get_pallet_id_by_dimensions(
             'non-returnable', 1200, 1000, 150
         ) == 'PLT_1'
+
+
+# ============================================================================
+# SUPPLIER LANGUAGE COLUMNS (bp_mapper v1.2.0 / database v2.3.0)
+# ============================================================================
+
+class TestSupplierLanguageColumns:
+    """Tests for the lang parameter of supplier lookups (en/ch columns)."""
+
+    def test_default_lang_uses_en_column(self):
+        mapper, _ = make_mapper(
+            query_rows={'SupplierData': [('acme', 'SUP_1')]}
+        )
+        assert mapper.get_supplier_id_by_name('acme') == 'SUP_1'
+
+    def test_ch_lang_uses_ch_column(self):
+        mapper, _ = make_mapper(
+            query_rows={'SupplierData': [('供应商', 'SUP_1')]}
+        )
+        assert mapper.get_supplier_id_by_name('供应商', lang='ch') == 'SUP_1'
+
+    def test_invalid_lang_returns_none_without_query(self):
+        mapper, session = make_mapper(
+            query_rows={'SupplierData': [('acme', 'SUP_1')]}
+        )
+        assert mapper.get_supplier_id_by_name('acme', lang='ru') is None
+        # Unsupported language is rejected before any database access
+        assert session.query_calls == 0
+
+    def test_mapping_per_language_cached_separately(self):
+        mapper, session = make_mapper(
+            query_rows={'SupplierData': [('acme', 'SUP_1')]}
+        )
+        mapper.get_supplier_mapping(lang='en')
+        mapper.get_supplier_mapping(lang='ch')
+        # Different columns -> separate cache entries -> two queries
+        assert session.query_calls == 2
+
+    def test_mapping_invalid_lang_returns_empty(self):
+        mapper, session = make_mapper()
+        assert mapper.get_supplier_mapping(lang='ru') == {}
+        assert session.query_calls == 0
 
 
 # ============================================================================
