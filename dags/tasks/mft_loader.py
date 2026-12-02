@@ -121,10 +121,10 @@ Logging:
     - ERROR level: Failed operations with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-01-12
-Last Modified: 2026-11-24
+Last Modified: 2026-12-02
 License: MIT
 Status: Production
 """
@@ -291,7 +291,7 @@ def _bulk_insert_dataframe(
 
         # Mapping for unique constraints core entity tables
         core_table_unique_constraints = {
-            'supplier_data': ['supplier_name'],
+            'supplier_data': ['supplier_name_en'],
             'part_data': ['part_number', 'version_number'],
             'model_data': ['model_code'],
             'configuration_data': ['configuration'],
@@ -452,17 +452,17 @@ def _process_dependent_entity_with_mapper(
                 result_df = result_df.drop('workshop_code')
 
         elif table_name == 'part_data':
-            # Convert supplier_name to supplier_id using mapper
-            if 'supplier_name' in result_df.columns:
+            # Convert supplier_name_en to supplier_id using mapper
+            if 'supplier_name_en' in result_df.columns:
                 supplier_ids = []
-                for supplier_name in result_df['supplier_name'].to_list():
-                    supplier_id = mapper.get_id('supplier_name', supplier_name)
+                for supplier_name in result_df['supplier_name_en'].to_list():
+                    supplier_id = mapper.get_id('supplier_name_en', supplier_name)
                     supplier_ids.append(supplier_id)
                     if supplier_id is None:
                         null_count += 1
 
                 result_df = result_df.with_columns(pl.Series('supplier_id', supplier_ids))
-                result_df = result_df.drop('supplier_name')
+                result_df = result_df.drop('supplier_name_en')
 
             # MFT pipeline always loads first versions of parts;
             # ensure version_number is present for NOT NULL constraint
@@ -586,7 +586,7 @@ def load_core_entity_tables(
                 'transformed_supplier_df',
                 SupplierData,
                 'supplier_data',
-                'supplier_name'
+                'supplier_name_en'
             ),
             (
                 'transformed_box_df',
@@ -634,7 +634,7 @@ def load_core_entity_tables(
 
         # Mapping for unique constraints (to transfer into _bulk_insert_dataframe)
         conflict_columns_map = {
-            'supplier_data': ['supplier_name'],
+            'supplier_data': ['supplier_name_en'],
             'box_data': ['box_type', 'box_length_mm', 'box_width_mm', 'box_height_mm'],
             'pallet_data': ['pallet_type', 'pallet_length_mm', 'pallet_width_mm', 'pallet_height_mm'],
             'model_data': ['model_code'],
