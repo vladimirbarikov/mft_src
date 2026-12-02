@@ -325,7 +325,7 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_day_data.planned_quantity >= 0
         * production_plan_day_data.actual_quantity >= 0 (or NULL)
     - Unique Constraints:
-        * supplier_name
+        * supplier_name_ch, supplier_name_en (each unique, at least one required)
         * (part_number, version_number) on part_data
         * (box_type, box_length_mm, box_width_mm, box_height_mm) on box_data
         * (pallet_type, pallet_length_mm, pallet_width_mm, pallet_height_mm) on pallet_data
@@ -333,7 +333,7 @@ DATABASE CONSTRAINTS SUMMARY:
         * model_code, model_name on model_data
         * configuration on configuration_data
         * transmission on transmission_data
-        * color_code, color_name on color_data
+        * color_code, color_name_ch, color_name_ru on color_data
         * engine_code on engine_data
         * workshop_code, workshop_name on workshop_data
         * line_code on line_data
@@ -351,11 +351,11 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.2.0
+Version: 2.3.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-11-26
+Last Modified: 2026-12-02
 License: MIT
 Status: Production
 """
@@ -430,6 +430,10 @@ class SupplierData(Base):
     __tablename__ = 'supplier_data'
     __table_args__ = (
         CheckConstraint(
+            'supplier_name_ch IS NOT NULL OR supplier_name_en IS NOT NULL',
+            name='chk_supplier_name_present'
+        ),
+        CheckConstraint(
             'latitude IS NULL OR (latitude BETWEEN -90 AND 90)',
             name='chk_supplier_latitude_range'
         ),
@@ -437,7 +441,8 @@ class SupplierData(Base):
             'longitude IS NULL OR (longitude BETWEEN -180 AND 180)',
             name='chk_supplier_longitude_range'
         ),
-        Index('idx_supplier_name', 'supplier_name'),
+        Index('idx_supplier_name_ch', 'supplier_name_ch'),
+        Index('idx_supplier_name_en', 'supplier_name_en'),
         Index('idx_supplier_city', 'city'),
         Index('idx_supplier_localization', 'localization'),
         {
@@ -446,7 +451,8 @@ class SupplierData(Base):
             ---
             COLUMN DESCRIPTION:
             - supplier_id: Unique system identifier (SUP_ + 36-character UUID)
-            - supplier_name: Legal entity name for contracts
+            - supplier_name_ch: Original legal entity name in Chinese (BP pipeline)
+            - supplier_name_en: Official legal entity name in English (MFT pipeline)
             - location/city/street/building: Complete address
             - latitude: Geographic latitude in decimal degrees (-90..+90)
             - longitude: Geographic longitude in decimal degrees (-180..+180)
@@ -478,10 +484,17 @@ class SupplierData(Base):
         unique=True,
         nullable=False
     )
-    supplier_name = Column(
+    supplier_name_ch = Column(
         String(200),
         unique=True,
-        nullable=False
+        nullable=True,
+        comment="Original supplier name in Chinese (from BP G-BOM 'Supplier Name')"
+    )
+    supplier_name_en = Column(
+        String(200),
+        unique=True,
+        nullable=True,
+        comment="Official supplier name in English (from MFT Excel SUPPLIER_NAME)"
     )
     location = Column(
         String(50),
@@ -562,7 +575,7 @@ class PartData(Base):
     __tablename__ = 'part_data'
     __table_args__ = (
         Index('idx_part_number', 'part_number'),
-        Index('idx_part_name', 'part_name'),
+        Index('idx_part_name_ch', 'part_name_ch'),
         Index('idx_part_weight', 'part_weight_kg'),
         Index('idx_part_supplier_id', 'supplier_id'),
         Index('idx_part_deactivated', 'deactivated_by_breakpoint_id'),
@@ -574,7 +587,8 @@ class PartData(Base):
             COLUMN DESCRIPTION:
             - part_id: Unique system identifier (PRT_ + 36-character UUID)
             - part_number: Business number (99999AAA999 format)
-            - part_name: Technical description
+            - part_name_ch: Original Chinese name (BP)
+            - part_name_ru: Russian translation (MFT, user)
             - part_weight_kg: Weight in kilograms (precision 0.01)
             - part_drawing: Optional binary photo or PDF drawing of the part
             - supplier_id: References supplier_data
@@ -618,9 +632,16 @@ class PartData(Base):
         comment="Business number; not unique — one part_number has many versions "
                 "(uniqueness is enforced on (part_number, version_number))"
     )
-    part_name = Column(
+    part_name_ch = Column(
         String(100),
-        nullable=True
+        nullable=True,
+        comment="Original part name in Chinese (from BP G-BOM 'Part Name(CHN)')"
+    )
+    part_name_ru = Column(
+        String(100),
+        nullable=True,
+        comment="Russian translation of the part name "
+                "(from MFT Excel PART_NAME or user input)"
     )
     part_weight_kg = Column(
         Numeric(5, 2),
@@ -819,8 +840,10 @@ class PartData(Base):
             'breakpoint_number': self.deactivation_breakpoint.breakpoint_number if self.deactivation_breakpoint else None,
             'deactivated_at': self.deactivated_at,
             'breakpoint_status': self.deactivation_breakpoint.breakpoint_status if self.deactivation_breakpoint else None,
-            'description': self.deactivation_breakpoint.description if self.deactivation_breakpoint else None,
-            'solution': self.deactivation_breakpoint.solution if self.deactivation_breakpoint else None,
+            'description_ch': self.deactivation_breakpoint.description_ch if self.deactivation_breakpoint else None,
+            'description_ru': self.deactivation_breakpoint.description_ru if self.deactivation_breakpoint else None,
+            'solution_ch': self.deactivation_breakpoint.solution_ch if self.deactivation_breakpoint else None,
+            'solution_ru': self.deactivation_breakpoint.solution_ru if self.deactivation_breakpoint else None,
         }
 
 
@@ -1742,8 +1765,12 @@ class ColorData(Base):
     '''
     __tablename__ = 'color_data'
     __table_args__ = (
+        CheckConstraint(
+            'color_name_ch IS NOT NULL OR color_name_ru IS NOT NULL',
+            name='chk_color_name_present'
+        ),
         Index('idx_color_code', 'color_code'),
-        Index('idx_color_name', 'color_name'),
+        Index('idx_color_name_ch', 'color_name_ch'),
         {
             'comment': """
             PURPOSE: Color master data for automotive parts
@@ -1751,14 +1778,15 @@ class ColorData(Base):
             COLUMN DESCRIPTION:
             - color_id: Unique system identifier (CLR_ + 36-character UUID)
             - color_code: Business color code (from Excel COLOR_CODE)
-            - color_name: Human-readable color name (from Excel COLOR_NAME)
+            - color_name_ch: Original Chinese name (BP)
+            - color_name_ru: Human-readable color name (MFT, user)
             ---
             RELATIONSHIPS:
             - Many-to-Many with: PartData (via part_to_color)
             ---
             BUSINESS RULES:
             - color_code is unique (business key)
-            - color_name is unique (prevents duplicate human-readable names)
+            - color_name_ch and color_name_ru are each unique
             - Color is an INDEPENDENT dimension, not an attribute of PartData
               (one part may exist in several colors)
             - Color is linked to PartData via M:N (part_to_color)
@@ -1785,10 +1813,18 @@ class ColorData(Base):
         unique=True,
         nullable=False
     )
-    color_name = Column(
+    color_name_ch = Column(
         String(200),
         unique=True,
-        nullable=False
+        nullable=True,
+        comment="Original color name in Chinese (from BP G-BOM 'Color Name')"
+    )
+    color_name_ru = Column(
+        String(200),
+        unique=True,
+        nullable=True,
+        comment="Russian translation of the color name "
+                "(from MFT Excel COLOR_NAME or user input)"
     )
     # Audit fields
     created_at = Column(
@@ -1930,7 +1966,7 @@ class LineData(Base):
     __tablename__ = 'line_data'
     __table_args__ = (
         Index('idx_line_code', 'line_code'),
-        Index('idx_line_name', 'line_name'),
+        Index('idx_line_name_ch', 'line_name_ch'),
         Index('idx_line_workshop_id', 'workshop_id'),
         {
             'comment': """
@@ -1939,7 +1975,7 @@ class LineData(Base):
             COLUMN DESCRIPTION:
             - line_id: Unique system identifier (LNE_ + 36-character UUID)
             - line_code: Line identifier within workshop
-            - line_name: Descriptive name
+            - line_name_ch / line_name_en: Chinese original and English name (split from one Excel cell)
             - workshop_id: References workshop_data
             ---
             RELATIONSHIPS:
@@ -1970,9 +2006,17 @@ class LineData(Base):
         unique=True,
         nullable=False
     )
-    line_name = Column(
-        String(50),
-        nullable=True
+    line_name_ch = Column(
+        String(100),
+        nullable=True,
+        comment="Original line name in Chinese — text before the parentheses "
+                "in BP G-BOM 'Workcenter Name'"
+    )
+    line_name_en = Column(
+        String(100),
+        nullable=True,
+        comment="Line name in English — content of the parentheses in BP G-BOM "
+                "'Workcenter Name' (extract_parentheses_content) or MFT Excel LINE_NAME"
     )
     workshop_id = Column(
         String(40),
@@ -2059,8 +2103,8 @@ class BreakpointData(Base):
             - batch_plan: Planned batch number
             - batch_fact: Real batch number
             - batch_feedback: Feedback on the batch (from Excel)
-            - description: Cause description (from Excel)
-            - solution: Solution description (from Excel)
+            - description_ch / description_ru: Cause description — Chinese original (Excel) and Russian translation (user)
+            - solution_ch / solution_ru: Solution description — Chinese original (Excel) and Russian translation (user)
             - change_domain: WHAT changed (supplier, packaging, production, spec, config, multi)
             - change_nature: WHY it changed (business, technical, correction)
             - comments: Free-text comments (from Excel)
@@ -2121,13 +2165,26 @@ class BreakpointData(Base):
         DateTime(),
         nullable=False
     )
-    description = Column(
+    description_ch = Column(
         Text,
-        nullable=True
+        nullable=True,
+        comment="Change cause description — Chinese original "
+                "(in BP G-BOM 'Change Description')"
     )
-    solution = Column(
+    description_ru = Column(
         Text,
-        nullable=True
+        nullable=True,
+        comment="Change cause description — Russian translation (user input)"
+    )
+    solution_ch = Column(
+        Text,
+        nullable=True,
+        comment="Solution description — Chinese original (in BP G-BOM 'Solution')"
+    )
+    solution_ru = Column(
+        Text,
+        nullable=True,
+        comment="Solution description — Russian translation (user input)"
     )
     comments = Column(
         Text,
