@@ -13,11 +13,17 @@ All tests run without a real database:
       (_bulk_insert_with_returning / _insert_with_returning /
       _insert_without_returning) to capture values and ON CONFLICT targets.
 
+Mirrors bp_loader v1.5.0 language columns (database v2.3.0):
+    supplier_name_en / part_name_ru / line_name_en / color_name_ru /
+    description_ru / solution_ru. Junction record keys
+    (supplier_name_after, part_name_after, color_name_after, ...)
+    stay language-neutral by design.
+
 Run:  pytest tests/test_bp_loader.py --no-cov -v
 
-Version: 1.1.0
+Version: 1.2.0
 Created: 2026-11-26
-Last Modified: 2026-12-01
+Last Modified: 2026-12-02
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -175,7 +181,7 @@ class StubMapper(BPObjectMapper):  # pylint: disable=super-init-not-called
     def get_part_id_by_number(self, part_number):
         return self.part_ids.get(part_number)
 
-    def get_supplier_id_by_name(self, supplier_name):
+    def get_supplier_id_by_name(self, supplier_name, lang='en'):
         return self.supplier_ids.get(supplier_name)
 
     def get_configuration_id(self, configuration):
@@ -213,7 +219,7 @@ class StubMapper(BPObjectMapper):  # pylint: disable=super-init-not-called
     def get_model_mapping(self):
         return {}
 
-    def get_supplier_mapping(self):
+    def get_supplier_mapping(self, lang='en'):
         return dict(self.supplier_ids)
 
     def get_workshop_mapping(self):
@@ -306,8 +312,8 @@ def make_bp_record(bp_no='BP26020395', **overrides):
         'batch_feedback': None,
         'change_date': '2026-09-02',
         'bom_product_code': 'a01g-r-bom',
-        'description': 'test change',
-        'solution': 'test solution',
+        'description_ru': 'test change',
+        'solution_ru': 'test solution',
         'comments': None,
     }
     record.update(overrides)
@@ -429,7 +435,7 @@ class TestValidateBreakpointColumns:
 
     def test_missing_columns(self):
         record = make_bp_record()
-        del record['solution']
+        del record['solution_ru']
         del record['comments']
         df = pl.DataFrame([record])
         assert _validate_breakpoint_columns(df, 'breakpoint_data') is False
@@ -461,9 +467,9 @@ class TestInsertHelpers:
         connection = FakeConnection(insert_scalar={'supplier_data': 'SUP_1'})
         result = _insert_with_returning(
             connection, SupplierData,
-            {'supplier_name': 'acme', 'localization': 'yes'},
+            {'supplier_name_en': 'acme', 'localization': 'yes'},
             SupplierData.supplier_id,
-            ['supplier_name'],
+            ['supplier_name_en'],
         )
         assert result == 'SUP_1'
         assert connection.calls[0][0] == 'insert'
@@ -473,9 +479,9 @@ class TestInsertHelpers:
         connection = FakeConnection()  # no canned id -> ON CONFLICT DO NOTHING hit
         result = _insert_with_returning(
             connection, SupplierData,
-            {'supplier_name': 'acme', 'localization': 'yes'},
+            {'supplier_name_en': 'acme', 'localization': 'yes'},
             SupplierData.supplier_id,
-            ['supplier_name'],
+            ['supplier_name_en'],
         )
         assert result is None
 
@@ -495,8 +501,8 @@ class TestInsertHelpers:
         connection = FakeConnection()
         assert _insert_without_returning(
             connection, SupplierData,
-            {'supplier_name': 'acme'},
-            ['supplier_name'],
+            {'supplier_name_en': 'acme'},
+            ['supplier_name_en'],
         ) is True
 
     def test_insert_without_returning_with_partial_index_where(self):
@@ -504,9 +510,9 @@ class TestInsertHelpers:
         connection = FakeConnection()
         assert _insert_without_returning(
             connection, SupplierData,
-            {'supplier_name': 'acme'},
-            ['supplier_name'],
-            conflict_where='supplier_name IS NOT NULL',
+            {'supplier_name_en': 'acme'},
+            ['supplier_name_en'],
+            conflict_where='supplier_name_en IS NOT NULL',
         ) is True
 
 
@@ -628,7 +634,7 @@ class TestEnsureSupplier:
         service = make_service()
         assert service.ensure_supplier('acme', 'yes') == 'SUP_9'
         assert recorder.insert_calls[0]['values'] == {
-            'supplier_name': 'acme', 'localization': 'yes'
+            'supplier_name_en': 'acme', 'localization': 'yes'
         }
 
     def test_insert_failure_returns_none(self, monkeypatch):
@@ -696,7 +702,7 @@ class TestEnsureLine:
         assert service.ensure_line('as-01', 'line 1', 'as', 'assembly') == 'LNE_9'
         line_call = [c for c in recorder.insert_calls if c['model'] == 'LineData'][0]
         assert line_call['values']['line_code'] == 'as-01'
-        assert line_call['values']['line_name'] == 'line 1'
+        assert line_call['values']['line_name_en'] == 'line 1'
         assert line_call['values']['workshop_id'] == 'WSP_9'
 
     def test_create_fails_when_workshop_has_no_name(self, monkeypatch):
@@ -761,8 +767,8 @@ class TestEnsureBreakpointWithData:
             change_date='2026-09-02',  # type: ignore
             batch_plan='RAR2022',
             batch_feedback='fb',
-            description='desc',
-            solution='sol',
+            description_ru='desc',
+            solution_ru='sol',
             comments='cmt',
             change_domain='supplier',
             change_nature='business',
@@ -776,6 +782,8 @@ class TestEnsureBreakpointWithData:
         assert values['comments'] == 'cmt'
         assert values['change_domain'] == 'supplier'
         assert values['change_nature'] == 'business'
+        assert values['description_ru'] == 'desc'
+        assert values['solution_ru'] == 'sol'
         # '2026-09-02' must be parsed to a datetime
         assert values['breakpoint_date'].year == 2026
         assert values['breakpoint_date'].month == 9
@@ -797,7 +805,7 @@ class TestEnsureBreakpointWithData:
         service.ensure_breakpoint_with_data('BP1')
         values = recorder.bulk_calls[0]['values_list'][0]
         assert 'batch_plan' not in values
-        assert 'description' not in values
+        assert 'description_ru' not in values
         assert 'change_domain' not in values
 
     def test_empty_number_returns_none(self):
@@ -843,7 +851,7 @@ class TestGetOrCreatePart:
         assert info['is_new'] is True
         values = recorder.bulk_calls[0]['values_list'][0]
         assert values['part_number'] == 'P-9'
-        assert values['part_name'] == 'new part'
+        assert values['part_name_ru'] == 'new part'
         assert values['supplier_id'] == 'SUP_1'
 
     def test_new_part_insert_failure_returns_none(self, monkeypatch):
@@ -1434,7 +1442,7 @@ class TestEnsureColor:
         assert recorder.insert_calls[0]['model'] == 'ColorData'
         assert recorder.insert_calls[0]['values'] == {
             'color_code': 'bk',
-            'color_name': 'black sapphire',
+            'color_name_ru': 'black sapphire',
         }
 
     def test_found_in_db_no_insert(self, monkeypatch):
@@ -1553,3 +1561,62 @@ class TestCreatePartRelationsWithColor:
         color_calls = [c for c in recorder.without_calls
                        if c['model'] == 'PartToColor']
         assert len(color_calls) == 1
+
+# ============================================================================
+# LANGUAGE PARAMETER (bp_loader v1.5.0 / database v2.3.0)
+# ============================================================================
+
+class TestEnsureLangParameter:
+    """Tests for the lang parameter of ensure_* / part creation methods."""
+
+    def test_supplier_ch_language_column(self, monkeypatch):
+        recorder = patch_helpers(
+            monkeypatch, HelperRecorder(insert_ids={'SupplierData': 'SUP_9'})
+        )
+        service = make_service()
+        assert service.ensure_supplier('供应商', 'yes', lang='ch') == 'SUP_9'
+        call = recorder.insert_calls[0]
+        assert call['values'] == {'supplier_name_ch': '供应商', 'localization': 'yes'}
+        assert call['conflict_cols'] == ['supplier_name_ch']
+
+    def test_supplier_invalid_lang_returns_none(self, monkeypatch):
+        recorder = patch_helpers(monkeypatch, HelperRecorder())
+        service = make_service()
+        assert service.ensure_supplier('acme', lang='ru') is None
+        assert not recorder.insert_calls
+
+    def test_line_ch_language_column(self, monkeypatch):
+        recorder = patch_helpers(
+            monkeypatch,
+            HelperRecorder(insert_ids={'WorkshopData': 'WSP_9', 'LineData': 'LNE_9'}),
+        )
+        service = make_service()
+        assert service.ensure_line('as-01', '线1', 'as', 'assembly', lang='ch') == 'LNE_9'
+        line_call = [c for c in recorder.insert_calls if c['model'] == 'LineData'][0]
+        assert line_call['values']['line_name_ch'] == '线1'
+
+    def test_color_ch_language_column(self, monkeypatch):
+        recorder = patch_helpers(
+            monkeypatch, HelperRecorder(insert_ids={'ColorData': 'CLR_1'})
+        )
+        service = make_service(connection=FakeConnection())
+        assert service.ensure_color('bk', '黑色', lang='ch') == 'CLR_1'
+        assert recorder.insert_calls[0]['values'] == {
+            'color_code': 'bk', 'color_name_ch': '黑色'
+        }
+
+    def test_color_invalid_lang_returns_none(self, monkeypatch):
+        recorder = patch_helpers(monkeypatch, HelperRecorder())
+        service = make_service(connection=FakeConnection())
+        assert service.ensure_color('bk', 'black', lang='en') is None
+        assert not recorder.insert_calls
+
+    def test_part_ch_language_column(self, monkeypatch):
+        recorder = patch_helpers(
+            monkeypatch, HelperRecorder(bulk_ids={'PartData': ['PRT_9']})
+        )
+        service = make_service()
+        info = service.get_or_create_part('P-9', '新零件', 'SUP_1', lang='ch')
+        assert info is not None
+        values = recorder.bulk_calls[0]['values_list'][0]
+        assert values['part_name_ch'] == '新零件'
