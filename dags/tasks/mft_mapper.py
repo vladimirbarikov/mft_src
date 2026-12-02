@@ -16,6 +16,8 @@ Key Features:
     - Junction table record mapping with automatic dimension handling
     - Support for multiple input formats (dict, tuple, list)
     - Tuple-based composite key lookups for computed packaging columns
+    - Language-aware supplier lookup (supplier_name_ch / supplier_name_en,
+      database v2.3.0); MFT pipeline uses the English variant
 
 Configuration Source:
     This module uses constants from columns_config.py:
@@ -169,11 +171,11 @@ Comparison with BP Mapper:
     | Time series support | No                        | Yes (breakpoint tracking) |
     | Complexity          | Low                       | High                      |
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2025-01-19
-Last Modified: 2026-11-23
+Last Modified: 2026-12-02
 License: MIT
 Status: Production
 """
@@ -222,13 +224,14 @@ class MFTObjectMapper:
     
     Examples:
         >>> mapper = create_mft_mapper()
-        >>> supplier_id = mapper.get_id('supplier_name', 'Acme Corp')
+        >>> supplier_id = mapper.get_id('supplier_name_en', 'Acme Corp')
         >>> box_id = mapper.get_id('box_composite', ('returnable', 400, 300, 200))
     """
     # Configuration with table names
     COLUMN_TO_MODEL: dict[str, Any] = {
-        # Supplier mappings
-        'supplier_name': (SupplierData, 'supplier_name', 'supplier_id'),
+        # Supplier mappings (language-split columns, database v2.3.0)
+        'supplier_name_ch': (SupplierData, 'supplier_name_ch', 'supplier_id'),
+        'supplier_name_en': (SupplierData, 'supplier_name_en', 'supplier_id'),
         'supplier_id': (SupplierData, 'supplier_id', 'supplier_id'),
 
         # Part mappings
@@ -646,7 +649,10 @@ class MFTObjectMapper:
 
     # ========== SPECIALIZED METHODS FOR JUNCTION TABLES ==========
 
-    def _map_part_to_box_composite(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _map_part_to_box_composite(
+            self,
+            record: dict[str, Any]
+        ) -> Optional[dict[str, Any]]:
         """
         Map part_to_box junction record with composite keys.
         
@@ -718,7 +724,10 @@ class MFTObjectMapper:
             )
             return None
 
-    def _map_box_to_pallet_composite(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _map_box_to_pallet_composite(
+            self,
+            record: dict[str, Any]
+        ) -> Optional[dict[str, Any]]:
         """
         Map box_to_pallet junction record with composite keys.
         
@@ -808,7 +817,10 @@ class MFTObjectMapper:
             )
             return None
 
-    def _map_part_to_model(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _map_part_to_model(
+            self,
+            record: dict[str, Any]
+        ) -> Optional[dict[str, Any]]:
         """
         Map part_to_model junction record with required configuration.
         
@@ -885,7 +897,10 @@ class MFTObjectMapper:
             )
             return None
 
-    def _map_part_to_line(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _map_part_to_line(
+            self,
+            record: dict[str, Any]
+        ) -> Optional[dict[str, Any]]:
         """
         Map part_to_line junction record.
         
@@ -943,7 +958,10 @@ class MFTObjectMapper:
             )
             return None
 
-    def _map_part_to_color(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _map_part_to_color(
+            self,
+            record: dict[str, Any]
+        ) -> Optional[dict[str, Any]]:
         """
         Map part_to_color junction record.
         
@@ -995,7 +1013,10 @@ class MFTObjectMapper:
             )
             return None
 
-    def _map_configuration_to_transmission(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _map_configuration_to_transmission(
+            self,
+            record: dict[str, Any]
+        ) -> Optional[dict[str, Any]]:
         """
         Map configuration_to_transmission junction record (allow-list).
         
@@ -1050,11 +1071,15 @@ class MFTObjectMapper:
 
     # ========== MAIN MAPPING METHODS ==========
 
-    def get_supplier_mapping(self) -> dict[str, Any]:
-        """Get supplier_name → supplier_id mapping."""
-        cache_key = "SupplierData_supplier_name"
+    def get_supplier_mapping(self, lang: str = 'en') -> dict[str, Any]:
+        """Get supplier_name_<lang> → supplier_id mapping ('en' or 'ch')."""
+        if lang not in ('ch', 'en'):
+            logger.warning("Unsupported supplier name language: %s", lang)
+            return {}
+        column = f'supplier_name_{lang}'
+        cache_key = f"SupplierData_{column}"
         if cache_key not in self._cached_mappings:
-            self._load_mapping(SupplierData, 'supplier_name', 'supplier_id', cache_key)
+            self._load_mapping(SupplierData, column, 'supplier_id', cache_key)
         return self._cached_mappings[cache_key]
 
     def get_part_mapping(self) -> dict[str, Any]:
