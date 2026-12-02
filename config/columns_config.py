@@ -189,8 +189,10 @@ BP PIPELINE CONFIGURATION (for bp_dag.py, bp_mapper.py, bp_loader.py)
           quantity_parts_in_ss, quantity_batches_in_ss
 
     BP_TABLE_REQUIREMENTS: Required columns for BP pipeline core tables
-        (lowercase Excel column names, as produced by the DAG transform
-        phase — NOT database column names)
+        (lowercase field names, as produced by the DAG transform phase;
+        language-split fields use DB column names — supplier_name_en,
+        part_name_ru, line_name_en, color_name_ru, description_ru,
+        solution_ru)
         - breakpoint_data, part_data_before, part_data_after
 
     BP_ACTION_TYPES: Action types for breakpoint changes (uppercase values,
@@ -286,7 +288,8 @@ ARCHITECTURE NOTES:
           in PartToModel
         - Junction table part_to_breakpoint links old and new part versions
         - Box and pallet records are looked up or created as needed
-        - All ID lookups use business keys (part_number, supplier_name, etc.)
+        - All ID lookups use business keys (part_number,
+          supplier_name_en / supplier_name_ch, etc.)
         - ENUM validation handled by enum_validator.py module
         - Cascade: Breakpoint deactivation triggers part deactivation
           via FK relationships
@@ -295,11 +298,21 @@ ARCHITECTURE NOTES:
           INTERCHANGEABLE is a String (not Boolean) to allow new statuses
           without schema migration
 
-Version: 2.2.0
+    LANGUAGE COLUMNS (database v2.3.0):
+        Name/description fields are split per language: supplier_name_ch /
+        supplier_name_en, part_name_ch / part_name_ru, color_name_ch /
+        color_name_ru, line_name_ch / line_name_en, description_ch /
+        description_ru, solution_ch / solution_ru. Both DAG pipelines write
+        only the _en / _ru variants (their Excel sources are already
+        translated); *_ch variants are filled exclusively by
+        bp_interaction_api from raw G-BOM files. Excel column names
+        (UPPERCASE lists) are unaffected.
+
+Version: 2.3.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-11-25
+Last Modified: 2026-12-02
 License: MIT
 Status: Production
 """
@@ -490,7 +503,7 @@ MFT_JUNCTION_OPTIONAL: dict[str, list[str]] = {
 # Expected columns for each core entity table type (in lowercase for loader)
 MFT_TABLE_REQUIREMENTS: dict[str, list[str]] = {
     'supplier_data': [
-        'supplier_name',
+        'supplier_name_en',
         'location',
         'city',
         'street',
@@ -501,7 +514,7 @@ MFT_TABLE_REQUIREMENTS: dict[str, list[str]] = {
     ],
     'part_data': [
         'part_number',
-        'part_name',
+        'part_name_ru',
         'part_weight_kg',
         'supplier_id'
     ],
@@ -532,7 +545,7 @@ MFT_TABLE_REQUIREMENTS: dict[str, list[str]] = {
     ],
     'line_data': [
         'line_code',
-        'line_name',
+        'line_name_en',
         'workshop_id'
     ],
     'configuration_data': [
@@ -543,7 +556,7 @@ MFT_TABLE_REQUIREMENTS: dict[str, list[str]] = {
     ],
     'color_data': [
         'color_code',
-        'color_name'
+        'color_name_ru'
     ],
 }
 
@@ -704,8 +717,11 @@ BP_JUNCTION_OPTIONAL: dict[str, list[str]] = {
 }
 
 # ========== BP TABLE REQUIREMENTS ==========
-# Expected columns for each core entity table type (lowercase Excel
-# column names, as produced by the DAG transform phase — NOT DB names)
+# Expected fields for each record type (lowercase, as produced by the
+# bp_dag.py transform phase). Language-split fields use DB column names:
+# supplier_name_en, part_name_ru, line_name_en, color_name_ru,
+# description_ru, solution_ru (bp_dag sources are already translated;
+# *_ch variants are filled only by bp_interaction_api).
 BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
     'breakpoint_data': [
         'bp_no',
@@ -715,8 +731,8 @@ BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
         'batch_feedback',
         'change_date',
         'bom_product_code',
-        'description',
-        'solution',
+        'description_ru',
+        'solution_ru',
         'comments',
     ],
     'part_data_before': [
@@ -732,17 +748,17 @@ BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
         'pallet_width_mm',
         'pallet_height_mm',
         'production_part_disposal',
-        'supplier_name',
+        'supplier_name_en',
         'latitude',
         'longitude',
     ],
     'part_data_after': [
         'part_number',
-        'part_name',
+        'part_name_ru',
         'part_weight_kg',
         'part_per_vehicle',
         'line_code',
-        'line_name',
+        'line_name_en',
         'workshop_code',
         'workshop_name',
         'part_per_box',
@@ -759,7 +775,7 @@ BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
         'pallet_height_mm',
         'pallet_weight_kg',
         'pallet_stacking',
-        'supplier_name',
+        'supplier_name_en',
         'location',
         'city',
         'street',
@@ -768,7 +784,7 @@ BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
         'longitude',
         'localization',
         'color_code',
-        'color_name',
+        'color_name_ru',
     ]
 }
 
@@ -840,7 +856,8 @@ CHANGE_NATURES: dict[str, str] = {
 # Field to Domain mapping (used by classifier)
 FIELD_TO_DOMAIN: dict[str, str] = {
     # Supplier
-    'supplier_name': CHANGE_DOMAINS['SUPPLIER'],
+    'supplier_name_ch': CHANGE_DOMAINS['SUPPLIER'],
+    'supplier_name_en': CHANGE_DOMAINS['SUPPLIER'],
     'localization': CHANGE_DOMAINS['SUPPLIER'],
     'latitude': CHANGE_DOMAINS['SUPPLIER'],
     'longitude': CHANGE_DOMAINS['SUPPLIER'],
@@ -867,13 +884,15 @@ FIELD_TO_DOMAIN: dict[str, str] = {
 
     # Production
     'line_code': CHANGE_DOMAINS['PRODUCTION'],
-    'line_name': CHANGE_DOMAINS['PRODUCTION'],
+    'line_name_ch': CHANGE_DOMAINS['PRODUCTION'],
+    'line_name_en': CHANGE_DOMAINS['PRODUCTION'],
     'workshop_code': CHANGE_DOMAINS['PRODUCTION'],
     'workshop_name': CHANGE_DOMAINS['PRODUCTION'],
     'production_part_disposal': CHANGE_DOMAINS['PRODUCTION'],
 
     # Specification
-    'part_name': CHANGE_DOMAINS['SPEC'],
+    'part_name_ch': CHANGE_DOMAINS['SPEC'],
+    'part_name_ru': CHANGE_DOMAINS['SPEC'],
     'part_weight_kg': CHANGE_DOMAINS['SPEC'],
     'interchangeable': CHANGE_DOMAINS['SPEC'],
 
@@ -884,7 +903,8 @@ FIELD_TO_DOMAIN: dict[str, str] = {
 
     # Color
     'color_code': CHANGE_DOMAINS['COLOR'],
-    'color_name': CHANGE_DOMAINS['COLOR'],
+    'color_name_ch': CHANGE_DOMAINS['COLOR'],
+    'color_name_ru': CHANGE_DOMAINS['COLOR'],
 }
 
 # ============================================================================
