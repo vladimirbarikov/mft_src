@@ -14,6 +14,10 @@ Covered behaviour:
       part_per_vehicle)
     - bulk mapping via map_junction_records (polars DataFrame input)
     - cache management (clear_cache, log_mapping_statistics)
+
+Version: 1.0.0
+Created: 2026-11-23
+Last Modified: 2026-12-03
 """
 
 import polars as pl
