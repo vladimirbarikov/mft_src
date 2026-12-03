@@ -19,7 +19,7 @@ x-airflow-common:
 
     # ========== AIRFLOW 3.0.6 API CONFIGURATION ==========
     AIRFLOW__API__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
-    AIRFLOW__API__BASE_URL: http://airflow-apiserver:8080
+    AIRFLOW__API__BASE_URL: ${AIRFLOW__API__BASE_URL:-http://127.0.0.1:8080}
     AIRFLOW__WEBSERVER__BASE_URL: http://airflow-apiserver:8080
     
     # ========== AIRFLOW 3.0.6 JWT AUTHENTICATION ==========
