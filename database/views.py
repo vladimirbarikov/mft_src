@@ -58,8 +58,15 @@ VERSIONING STRATEGY:
     - Materialized views can be added later if needed
 
 DEPENDENCIES:
-    - PostgreSQL 12+ (supports CREATE OR REPLACE VIEW)
+    - PostgreSQL 13+ (supports CREATE OR REPLACE VIEW)
     - SQLAlchemy 1.4.54+ for ORM mapping
+
+LANGUAGE COLUMNS (database v2.3.0):
+    Views expose stable single-value name columns via COALESCE
+    fallbacks: part_name/description/solution = COALESCE(x_ru, x_ch),
+    supplier_name/line_name = COALESCE(x_en, x_ch). Output column
+    names are unchanged, so ORM mappings and display API consumers
+    require no changes.
 
 USAGE:
     from database.views import (
@@ -74,11 +81,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-VERSION: 1.1.0
-Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 12+
+VERSION: 1.2.0
+Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-11-04
+Last Modified: 2026-12-03
 License: MIT
 Status: Production
 """
@@ -119,7 +126,7 @@ SELECT
     -- Part data
     p.part_id,
     p.part_number,
-    p.part_name,
+    COALESCE(p.part_name_ru, p.part_name_ch) AS part_name,
     p.part_weight_kg,
     p.version_number,
     p.original_part_id,
@@ -128,7 +135,7 @@ SELECT
 
     -- Supplier data
     s.supplier_id AS supplier_id,
-    s.supplier_name,
+    COALESCE(s.supplier_name_en, s.supplier_name_ch) AS supplier_name,
     s.localization,
     s.city,
     s.street,
@@ -163,7 +170,7 @@ SELECT
     -- Line data
     l.line_id,
     l.line_code,
-    l.line_name,
+    COALESCE(l.line_name_en, l.line_name_ch) AS line_name,
     w.workshop_code,
     w.workshop_name,
     w.workshop_id AS workshop_id,
@@ -235,14 +242,14 @@ SELECT
     p.part_id,
     p.part_number,
     p.version_number,
-    p.part_name,
+    COALESCE(p.part_name_ru, p.part_name_ch) AS part_name,
     p.part_weight_kg,
     p.created_at,
     p.original_part_id,
     p.deactivated_by_breakpoint_id AS part_deactivated_by_breakpoint_id,
 
     s.supplier_id,
-    s.supplier_name,
+    COALESCE(s.supplier_name_en, s.supplier_name_ch) AS supplier_name,
     s.localization,
 
     ptm.model_id,
@@ -257,8 +264,8 @@ SELECT
     bd.breakpoint_number,
     bd.breakpoint_date,
     bd.breakpoint_status,
-    bd.description,
-    bd.solution,
+    COALESCE(bd.description_ru, bd.description_ch) AS description,
+    COALESCE(bd.solution_ru, bd.solution_ch) AS solution,
     bd.change_domain,
     bd.change_nature,
     bd.batch_plan,
@@ -312,7 +319,7 @@ SELECT
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
-    bd.description,
+    COALESCE(bd.description_ru, bd.description_ch) AS description,
     bd.created_at,
 
     -- Count of parts affected
@@ -346,7 +353,7 @@ GROUP BY
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
-    bd.description,
+    COALESCE(bd.description_ru, bd.description_ch) AS description,
     bd.created_at
 
 ORDER BY bd.breakpoint_date DESC;
@@ -363,7 +370,7 @@ SELECT
     p.part_id,
     p.part_number,
     p.version_number,
-    p.part_name,
+    COALESCE(p.part_name_ru, p.part_name_ch) AS part_name,
     p.created_at AS version_created_at,
 
     -- Latest status
@@ -404,7 +411,7 @@ GROUP BY
     p.part_id,
     p.part_number,
     p.version_number,
-    p.part_name,
+    COALESCE(p.part_name_ru, p.part_name_ch) AS part_name,
     p.created_at,
     ptm.is_active,
     bd_deactivation.breakpoint_date,
@@ -425,8 +432,8 @@ SELECT
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
-    bd.description,
-    bd.solution,
+    COALESCE(bd.description_ru, bd.description_ch) AS description,
+    COALESCE(bd.solution_ru, bd.solution_ch) AS solution,
     bd.batch_plan,
     bd.batch_fact,
     bd.created_at,
@@ -459,8 +466,8 @@ GROUP BY
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
-    bd.description,
-    bd.solution,
+    COALESCE(bd.description_ru, bd.description_ch) AS description,
+    COALESCE(bd.solution_ru, bd.solution_ch) AS solution,
     bd.batch_plan,
     bd.batch_fact,
     bd.created_at
@@ -486,17 +493,17 @@ SELECT
 
     old_p.part_id AS old_part_id,
     old_p.part_number AS old_part_number,
-    old_p.part_name AS old_part_name,
+    COALESCE(old_p.part_name_ru, old_p.part_name_ch) AS old_part_name,
     old_p.version_number AS old_version_number,
     old_p.part_weight_kg AS old_part_weight_kg,
-    old_s.supplier_name AS old_supplier_name,
+    COALESCE(old_s.supplier_name_en, old_s.supplier_name_ch) AS old_supplier_name,
 
     new_p.part_id AS new_part_id,
     new_p.part_number AS new_part_number,
-    new_p.part_name AS new_part_name,
+    COALESCE(new_p.part_name_ru, new_p.part_name_ch) AS new_part_name,
     new_p.version_number AS new_version_number,
     new_p.part_weight_kg AS new_part_weight_kg,
-    new_s.supplier_name AS new_supplier_name,
+    COALESCE(new_s.supplier_name_en, new_s.supplier_name_ch) AS new_supplier_name,
 
     ptb.model_id,
     m.model_code,
