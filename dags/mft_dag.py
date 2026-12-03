@@ -27,7 +27,7 @@ Data Entities Processed:
     - Dimensional Data: Box and pallet dimensions with composite keys
 
 Key Features:
-    - Parallel extraction of specialized datasets from source Excel
+    - Controlled task execution with configurable DAG-level parallelism
     - Comprehensive data transformation with type conversion and cleaning
     - ENUM validation against database ENUM types via enum_validate_all()
       (invalid values are replaced with 'no data' fallback)
@@ -53,6 +53,8 @@ DAG Schedule & Triggering:
     - No catchup to prevent duplicate processing
     - Single concurrent run for data consistency
     - Configurable retry logic (3 attempts with 5-minute delays)
+    - Serialized task execution (max_active_tasks=1) for stability on
+      resource-limited hosts
 
 Integration with Upload API:
     This DAG is designed to work seamlessly with the upload_api.py module:
@@ -76,11 +78,11 @@ Integration with Upload API:
     - file_size: Size in bytes
     - sheets: List of sheets in file
 
-Version: 2.3.0
+Version: 2.3.1
 Compatibility: Python 3.14.4+, Apache Airflow 3.0.6+
 Maintainer: PLD Engineering Center
 Created: 2025-01-19
-Last Modified: 2026-12-02
+Last Modified: 2026-12-03
 Status: Production Ready
 License: MIT
 """
@@ -125,6 +127,7 @@ moscow_tz = pytz.timezone('Europe/Moscow')
     end_date=None,
     catchup=False,
     max_active_runs=1,
+    max_active_tasks=1,
     default_args={
         'owner': 'airflow',
         'retries': 3,
@@ -143,7 +146,9 @@ def mft_etl_pipeline():
     Processes Excel files containing MFT data with comprehensive validation.
     
     Configuration passed via DAG run conf (from upload_api.py):
-        - file_path: Full path to the uploaded file
+        - file_content: Base64-encoded Excel file content (streaming mode,
+          no disk I/O)
+        - file_name: Safe unique filename
         - original_filename: Original uploaded filename
         - unique_id: Unique identifier for tracking
         - file_hash: SHA-256 hash for integrity
@@ -154,7 +159,7 @@ def mft_etl_pipeline():
         - sheets: List of sheets in file
     
     Processing Flow:
-        1. Extract main DataFrame from file at file_path
+        1. Extract main DataFrame from file content in conf (streaming mode)
         2. Create specialized DataFrames for each entity
         3. Transform and clean all DataFrames (including ENUM validation)
         4. Load core entities in correct dependency order
@@ -165,6 +170,7 @@ def mft_etl_pipeline():
         - Schedule: None (trigger-based)
         - Catchup: False
         - Max active runs: 1
+        - Max active tasks: 1
         - Retries: 3 with 5-minute delays
     """
     # ========== EXTRACT PHASE ==========
@@ -2045,7 +2051,7 @@ def mft_etl_pipeline():
             "- Boxes: %d\n"
             "- Pallets: %d\n"
             "- Lines: %d\n"
-            "- Parts: %d"
+            "- Parts: %d\n"
             "- Transmissions: %d\n"
             "- Colors: %d",
             total_records,
@@ -2179,7 +2185,7 @@ def mft_etl_pipeline():
         return results
 
 
-    @task(task_id="validate_data_integrity", trigger_rule="all_done")
+    @task(task_id="validate_data_integrity")
     def validate_data_integrity(
         core_entities_results: dict[str, int],
         junction_results: dict[str, int]
