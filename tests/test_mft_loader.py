@@ -24,6 +24,13 @@ The tests cover:
       deduplication and version_number injection for part_data;
     - _prepare_junction_dataframes: all six junction types and deduplication;
     - load_core_entity_tables / load_junction_tables orchestration.
+
+Mirrors mft_loader v1.1.0 language columns (database v2.3.0):
+    supplier_name_en / part_name_ru / line_name_en / color_name_ru.
+
+Version: 1.1.0
+Created: 2026-11-24
+Last Modified: 2026-12-03
 """
 
 from typing import cast
@@ -182,7 +189,7 @@ class StubMapper:
     def _static_mapping(self):
         return {'value': 'id'}
 
-    def get_supplier_mapping(self):
+    def get_supplier_mapping(self, lang='en'):
         """Return a canned supplier mapping."""
         return self._static_mapping()
 
@@ -248,7 +255,7 @@ def fake_engine(fake_connection):
 def supplier_df():
     """Valid supplier_data DataFrame."""
     return pl.DataFrame({
-        'supplier_name': ['Test Supplier'],
+        'supplier_name_en': ['Test Supplier'],
         'location': ['Test Location'],
         'city': ['Test City'],
         'street': ['Test Street'],
@@ -264,7 +271,7 @@ def part_df():
     """Valid part_data DataFrame with resolved supplier_id."""
     return pl.DataFrame({
         'part_number': ['PN-001', 'PN-002'],
-        'part_name': ['Part One', 'Part Two'],
+        'part_name_ru': ['Part One', 'Part Two'],
         'part_weight_kg': [1.5, 2.5],
         'supplier_id': ['SUP-1', 'SUP-1'],
         'version_number': [1, 1],
@@ -343,7 +350,7 @@ class TestBulkInsertDataframe:
         assert result == 0
 
     def test_empty_dataframe_returns_zero(self, fake_engine, fake_connection):
-        empty_df = pl.DataFrame({'supplier_name': []})
+        empty_df = pl.DataFrame({'supplier_name_en': []})
         result = _bulk_insert_dataframe(
             fake_engine, empty_df, 'supplier_data', SupplierData
         )
@@ -353,7 +360,7 @@ class TestBulkInsertDataframe:
     def test_missing_required_columns_returns_zero(
         self, fake_engine, fake_connection
     ):
-        df = pl.DataFrame({'supplier_name': ['Test Supplier']})
+        df = pl.DataFrame({'supplier_name_en': ['Test Supplier']})
         result = _bulk_insert_dataframe(
             fake_engine, df, 'supplier_data', SupplierData,
             required_columns_check=True
@@ -364,7 +371,7 @@ class TestBulkInsertDataframe:
     def test_null_supplier_id_returns_zero(self, fake_engine, fake_connection):
         df = pl.DataFrame({
             'part_number': ['PN-001'],
-            'part_name': ['Part One'],
+            'part_name_ru': ['Part One'],
             'part_weight_kg': [1.5],
             'supplier_id': [None],
         })
@@ -378,7 +385,7 @@ class TestBulkInsertDataframe:
     def test_null_workshop_id_returns_zero(self, fake_engine, fake_connection):
         df = pl.DataFrame({
             'line_code': ['L1'],
-            'line_name': ['Line One'],
+            'line_name_en': ['Line One'],
             'workshop_id': [None],
         })
         result = _bulk_insert_dataframe(
@@ -393,11 +400,11 @@ class TestBulkInsertDataframe:
     ):
         result = _bulk_insert_dataframe(
             fake_engine, supplier_df, 'supplier_data', SupplierData,
-            conflict_columns=['supplier_name']
+            conflict_columns=['supplier_name_en']
         )
         assert result == 1
         sql = compiled_sql(fake_connection.executed[0])
-        assert 'ON CONFLICT (supplier_name) DO NOTHING' in sql
+        assert 'ON CONFLICT (supplier_name_en) DO NOTHING' in sql
 
     def test_part_data_composite_conflict_columns(
         self, fake_engine, fake_connection, part_df
@@ -473,7 +480,7 @@ class TestBulkInsertDataframe:
     ):
         df = pl.DataFrame({
             'color_code': ['BK'],
-            'color_name': ['Black'],
+            'color_name_ru': ['Black'],
         })
         result = _bulk_insert_dataframe(
             fake_engine, df, 'color_data', ColorData,
@@ -542,12 +549,12 @@ class TestProcessDependentEntityWithMapper:
     def test_part_data_supplier_resolution(self, fake_engine):
         df = pl.DataFrame({
             'part_number': ['PN-001'],
-            'part_name': ['Part One'],
+            'part_name_ru': ['Part One'],
             'part_weight_kg': [1.5],
-            'supplier_name': ['Test Supplier'],
+            'supplier_name_en': ['Test Supplier'],
         })
         mapper = StubMapper(
-            id_mapping={('supplier_name', 'Test Supplier'): 'SUP-1'}
+            id_mapping={('supplier_name_en', 'Test Supplier'): 'SUP-1'}
         )
         result = _process_dependent_entity_with_mapper(
             fake_engine, df, 'part_data', make_mapper(mapper), 'part_number',
@@ -555,16 +562,16 @@ class TestProcessDependentEntityWithMapper:
         )
         assert isinstance(result, pl.DataFrame)
         assert result['supplier_id'].to_list() == ['SUP-1']
-        assert 'supplier_name' not in result.columns
+        assert 'supplier_name_en' not in result.columns
 
     def test_part_data_version_number_injected(self, fake_engine):
         """version_number=1 must be added when the column is missing."""
         df = pl.DataFrame({
             'part_number': ['PN-001'],
-            'supplier_name': ['Test Supplier'],
+            'supplier_name_en': ['Test Supplier'],
         })
         mapper = StubMapper(
-            id_mapping={('supplier_name', 'Test Supplier'): 'SUP-1'}
+            id_mapping={('supplier_name_en', 'Test Supplier'): 'SUP-1'}
         )
         result = _process_dependent_entity_with_mapper(
             fake_engine, df, 'part_data', make_mapper(mapper), 'part_number',
@@ -577,11 +584,11 @@ class TestProcessDependentEntityWithMapper:
     def test_part_data_existing_version_number_preserved(self, fake_engine):
         df = pl.DataFrame({
             'part_number': ['PN-001'],
-            'supplier_name': ['Test Supplier'],
+            'supplier_name_en': ['Test Supplier'],
             'version_number': [3],
         })
         mapper = StubMapper(
-            id_mapping={('supplier_name', 'Test Supplier'): 'SUP-1'}
+            id_mapping={('supplier_name_en', 'Test Supplier'): 'SUP-1'}
         )
         result = _process_dependent_entity_with_mapper(
             fake_engine, df, 'part_data', make_mapper(mapper), 'part_number',
@@ -593,9 +600,9 @@ class TestProcessDependentEntityWithMapper:
     def test_unknown_supplier_filtered_out(self, fake_engine):
         df = pl.DataFrame({
             'part_number': ['PN-001', 'PN-002'],
-            'supplier_name': ['Known', 'Unknown'],
+            'supplier_name_en': ['Known', 'Unknown'],
         })
-        mapper = StubMapper(id_mapping={('supplier_name', 'Known'): 'SUP-1'})
+        mapper = StubMapper(id_mapping={('supplier_name_en', 'Known'): 'SUP-1'})
         result = _process_dependent_entity_with_mapper(
             fake_engine, df, 'part_data', make_mapper(mapper), 'part_number',
             return_df=True
@@ -607,7 +614,7 @@ class TestProcessDependentEntityWithMapper:
     def test_line_data_workshop_resolution(self, fake_engine):
         df = pl.DataFrame({
             'line_code': ['L1'],
-            'line_name': ['Line One'],
+            'line_name_en': ['Line One'],
             'workshop_code': ['W1'],
         })
         mapper = StubMapper(
@@ -640,10 +647,10 @@ class TestProcessDependentEntityWithMapper:
     def test_duplicates_removed(self, fake_engine):
         df = pl.DataFrame({
             'part_number': ['PN-001', 'PN-001'],
-            'supplier_name': ['Test Supplier', 'Test Supplier'],
+            'supplier_name_en': ['Test Supplier', 'Test Supplier'],
         })
         mapper = StubMapper(
-            id_mapping={('supplier_name', 'Test Supplier'): 'SUP-1'}
+            id_mapping={('supplier_name_en', 'Test Supplier'): 'SUP-1'}
         )
         result = _process_dependent_entity_with_mapper(
             fake_engine, df, 'part_data', make_mapper(mapper), 'part_number',
@@ -666,12 +673,12 @@ class TestProcessDependentEntityWithMapper:
         engine = make_engine(connection)
         df = pl.DataFrame({
             'part_number': ['PN-001'],
-            'part_name': ['Part One'],
+            'part_name_ru': ['Part One'],
             'part_weight_kg': [1.5],
-            'supplier_name': ['Test Supplier'],
+            'supplier_name_en': ['Test Supplier'],
         })
         mapper = StubMapper(
-            id_mapping={('supplier_name', 'Test Supplier'): 'SUP-1'}
+            id_mapping={('supplier_name_en', 'Test Supplier'): 'SUP-1'}
         )
         result = _process_dependent_entity_with_mapper(
             engine, df, 'part_data', make_mapper(mapper), 'part_number',
@@ -820,7 +827,7 @@ class TestLoadCoreEntityTables:
             ),
             'transformed_color_df': pl.DataFrame({
                 'color_code': ['BK'],
-                'color_name': ['Black'],
+                'color_name_ru': ['Black'],
             }),
         }
         results = load_core_entity_tables(
@@ -870,7 +877,7 @@ class TestLoadCoreEntityTables:
             return df.height
 
         stub_mapper = StubMapper(
-            id_mapping={('supplier_name', 'Test Supplier'): 'SUP-1'}
+            id_mapping={('supplier_name_en', 'Test Supplier'): 'SUP-1'}
         )
         original_insert = mft_loader._bulk_insert_dataframe
         original_factory = mft_loader.create_mft_mapper
@@ -880,9 +887,9 @@ class TestLoadCoreEntityTables:
             transformed_data = {
                 'transformed_part_df': pl.DataFrame({
                     'part_number': ['PN-001'],
-                    'part_name': ['Part One'],
+                    'part_name_ru': ['Part One'],
                     'part_weight_kg': [1.5],
-                    'supplier_name': ['Test Supplier'],
+                    'supplier_name_en': ['Test Supplier'],
                 }),
             }
             results = load_core_entity_tables(
