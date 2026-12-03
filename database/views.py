@@ -353,7 +353,7 @@ GROUP BY
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
-    COALESCE(bd.description_ru, bd.description_ch) AS description,
+    description,
     bd.created_at
 
 ORDER BY bd.breakpoint_date DESC;
@@ -411,7 +411,7 @@ GROUP BY
     p.part_id,
     p.part_number,
     p.version_number,
-    COALESCE(p.part_name_ru, p.part_name_ch) AS part_name,
+    part_name,
     p.created_at,
     ptm.is_active,
     bd_deactivation.breakpoint_date,
@@ -466,8 +466,8 @@ GROUP BY
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
-    COALESCE(bd.description_ru, bd.description_ch) AS description,
-    COALESCE(bd.solution_ru, bd.solution_ch) AS solution,
+    description,
+    solution,
     bd.batch_plan,
     bd.batch_fact,
     bd.created_at
