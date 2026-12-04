@@ -15,11 +15,11 @@ The BaseModifyService class is designed to be inherited by specific modification
     - MFTModifyAPI: ****
     - BPModifyAPI: ****
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-12
-Last Modified: 2026-11-12
+Last Modified: 2026-12-04
 License: MIT
 Status: Development
 """
@@ -41,7 +41,6 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import SQLAlchemyError
 
 # The relative path to the root project directory
 try:
@@ -181,8 +180,8 @@ class BaseModifyService:
         bp.breakpoint_number = breakpoint_number
         bp.breakpoint_status = 'closed'
         bp.breakpoint_date = datetime.now(MOSCOW_TZ)
-        bp.description = description.strip()
-        bp.solution = f"Manual change by {changed_by}"
+        bp.description_ru = description.strip()
+        bp.solution_ru = f"Manual change by {changed_by}"
         bp.change_domain = change_domain
         bp.change_nature = change_nature
 
