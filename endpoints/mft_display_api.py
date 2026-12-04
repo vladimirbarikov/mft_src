@@ -8,17 +8,19 @@ This module provides endpoints for displaying active parts with filtering.
 Uses BaseDisplayAPI for common functionality and database views for performance.
 
 ENDPOINTS:
-    GET/POST /api/search - Search active parts with filters
-    POST /api/export - Export search results to Excel
-    GET /api/info/columns - Get available filter columns
-    GET /api/health - Health check
-    GET /api/ - API documentation
+    GET/POST /api/mft/display/search - Search active parts with filters
+    POST /api/mft/display/export - Export search results to Excel
+    GET /api/mft/display/parts/{part_number}/history - Get part history
+    GET /api/mft/display/parts/{part_number}/details - Get active part details
+    GET /api/mft/display/info/columns - Get available filter columns
+    GET /api/mft/display/health - Health check
+    GET /api/mft/display/ - API documentation
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+
 Maintainer: PLD Engineering Center
 Created: 2026-03-02
-Last Modified: 2026-08-18
+Last Modified: 2026-12-04
 License: MIT
 Status: Production
 """
@@ -74,7 +76,7 @@ if not FLASK_SECRET_KEY:
     raise RuntimeError("FLASK_SECRET_KEY must be set in .env file")
 
 FLASK_HOST = os.getenv('FLASK_HOST', '0.0.0.0')
-FLASK_PORT = int(os.getenv('MFT_DISPLAY_API_PORT', '5000'))
+FLASK_PORT = int(os.getenv('MFT_DISPLAY_API_PORT', '5003'))
 FLASK_DEBUG = os.getenv('FLASK_DEBUG', 'false').lower() == 'true'
 FLASK_ENV = os.getenv('FLASK_ENV', 'development')
 IS_PRODUCTION = FLASK_ENV == 'production'
@@ -1345,31 +1347,31 @@ def api_documentation():
             'version': '1.0.0',
             'description': 'Universal search API for material flow database',
             'endpoints': {
-                '/api/search': {
+                '/api/mft/display/search': {
                     'methods': ['GET', 'POST'],
                     'description': 'Search active parts with filters'
                 },
-                '/api/parts/{part_number}/history': {
+                '/api/mft/display/parts/{part_number}/history': {
                     'methods': ['GET'],
                     'description': 'Get full history for a specific part'
                 },
-                '/api/parts/{part_number}/details': {
+                '/api/mft/display/parts/{part_number}/details': {
                     'methods': ['GET'],
                     'description': 'Get details for a specific active part'
                 },
-                '/api/export': {
+                '/api/mft/display/export': {
                     'methods': ['POST'],
                     'description': 'Export search results to Excel'
                 },
-                '/api/info/columns': {
+                '/api/mft/display/info/columns': {
                     'methods': ['GET'],
                     'description': 'Get available filter columns'
                 },
-                '/api/health': {
+                '/api/mft/display/health': {
                     'methods': ['GET'],
                     'description': 'Health check'
                 }
-            }
+            },
         })
     except Exception as unexpected_error:
         logger.error("Unexpected error in API documentation: %s", unexpected_error, exc_info=True)
