@@ -8,18 +8,18 @@ This module provides endpoints for displaying breakpoint information and history
 Uses BaseDisplayAPI for common functionality and database views for performance.
 
 ENDPOINTS:
-    GET /api/breakpoints/{breakpoint_number}/history - Get breakpoint history
-    GET /api/breakpoints/search - Search breakpoints with filters
-    GET /api/breakpoints/stats - Get breakpoint statistics
-    GET /api/breakpoints/{breakpoint_number}/details - Get breakpoint details
-    GET /api/health - Health check
-    GET /api/ - API documentation
+    GET /api/bp/display/{breakpoint_number}/history - Get breakpoint history
+    GET/POST /api/bp/display/search - Search breakpoints with filters
+    GET /api/bp/display/stats - Get breakpoint statistics
+    GET /api/bp/display/{breakpoint_number}/details - Get breakpoint details
+    GET /api/bp/display/health - Health check
+    GET /api/bp/display/ - API documentation
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-08-18
+Last Modified: 2026-12-04
 License: MIT
 Status: Development
 """
@@ -79,7 +79,7 @@ if not FLASK_SECRET_KEY:
     raise RuntimeError("FLASK_SECRET_KEY must be set in .env file")
 
 FLASK_HOST = os.getenv('FLASK_HOST', '0.0.0.0')
-FLASK_PORT = int(os.getenv('BP_DISPLAY_API_PORT', '5001'))
+FLASK_PORT = int(os.getenv('BP_DISPLAY_API_PORT', '5000'))
 FLASK_DEBUG = os.getenv('FLASK_DEBUG', 'false').lower() == 'true'
 FLASK_ENV = os.getenv('FLASK_ENV', 'development')
 IS_PRODUCTION = FLASK_ENV == 'production'
@@ -1135,23 +1135,23 @@ def api_documentation():
             'version': '1.0.0',
             'description': 'Breakpoint display and history API for material flow database',
             'endpoints': {
-                '/api/breakpoints/{breakpoint_number}/history': {
+                '/api/bp/display/{breakpoint_number}/history': {
                     'methods': ['GET'],
                     'description': 'Get full history for a specific breakpoint'
                 },
-                '/api/breakpoints/search': {
+                '/api/bp/display/search': {
                     'methods': ['GET', 'POST'],
                     'description': 'Search breakpoints with filters'
                 },
-                '/api/breakpoints/stats': {
+                '/api/bp/display/stats': {
                     'methods': ['GET'],
                     'description': 'Get breakpoint statistics and summary'
                 },
-                '/api/breakpoints/{breakpoint_number}/details': {
+                '/api/bp/display/{breakpoint_number}/details': {
                     'methods': ['GET'],
                     'description': 'Get details for a specific breakpoint'
                 },
-                '/api/breakpoints/health': {
+                '/api/bp/display/health': {
                     'methods': ['GET'],
                     'description': 'Health check'
                 }
