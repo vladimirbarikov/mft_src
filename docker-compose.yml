@@ -100,7 +100,6 @@ x-api-common:
       &api-env
       # Flask settings
       FLASK_HOST: ${FLASK_HOST:-0.0.0.0}
-      FLASK_PORT: ${FLASK_PORT:-5000}
       FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:-}
       FLASK_DEBUG: ${FLASK_DEBUG:-false}
       FLASK_ENV: ${FLASK_ENV:-development}
@@ -700,7 +699,7 @@ services:
     container_name: mft_upload_api
     environment:
       <<: *api-env
-      FLASK_PORT: ${MFT_UPLOAD_API_PORT:-5002}
+      MFT_UPLOAD_API_PORT: ${MFT_UPLOAD_API_PORT:-5002}
       AIRFLOW_AUTH_METHOD: jwt
       AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-change-me-in-production}
     command: python /app/endpoints/mft_upload_api.py
@@ -727,7 +726,7 @@ services:
     container_name: mft_display_api
     environment:
       <<: *api-env
-      FLASK_PORT: ${MFT_DISPLAY_API_PORT:-5003}
+      MFT_DISPLAY_API_PORT: ${MFT_DISPLAY_API_PORT:-5003}
     command: python /app/endpoints/mft_display_api.py
     ports:
       - "5003:5003"
@@ -748,7 +747,7 @@ services:
     container_name: bp_display_api
     environment:
       <<: *api-env
-      FLASK_PORT: ${BP_DISPLAY_API_PORT:-5000}
+      BP_DISPLAY_API_PORT: ${BP_DISPLAY_API_PORT:-5000}
     command: python /app/endpoints/bp_display_api.py
     ports:
       - "5000:5000"
@@ -769,7 +768,7 @@ services:
     container_name: part_history_api
     environment:
       <<: *api-env
-      FLASK_PORT: ${PART_HISTORY_API_PORT:-5001}
+      PART_HISTORY_API_PORT: ${PART_HISTORY_API_PORT:-5001}
     command: python /app/endpoints/part_history_api.py
     ports:
       - "5001:5001"
@@ -790,7 +789,7 @@ services:
     container_name: mft_modify_api
     environment:
       <<: *api-env
-      FLASK_PORT: ${MFT_MODIFY_API_PORT:-5004}
+      MFT_MODIFY_API_PORT: ${MFT_MODIFY_API_PORT:-5004}
     command: python /app/endpoints/mft_modify_api.py
     ports:
       - "5004:5004"
@@ -811,7 +810,7 @@ services:
     container_name: bp_upload_api
     environment:
       <<: *api-env
-      FLASK_PORT: ${BP_UPLOAD_API_PORT:-5005}
+      BP_UPLOAD_API_PORT: ${BP_UPLOAD_API_PORT:-5005}
       AIRFLOW_AUTH_METHOD: jwt
       AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-change-me-in-production}
     command: python /app/endpoints/bp_upload_api.py
@@ -832,6 +831,27 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+
+  bp-modify-api:
+    <<: *api-common
+    container_name: bp_modify_api
+    environment:
+      <<: *api-env
+      BP_MODIFY_API_PORT: ${BP_MODIFY_API_PORT:-5007}
+    command: python /app/endpoints/bp_modify_api.py
+    ports:
+      - "5007:5007"
+    depends_on:
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5007/api/bp/modify/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
   clamav:
     image: clamav/clamav:1.5.1
