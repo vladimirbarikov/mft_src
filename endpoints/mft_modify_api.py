@@ -107,11 +107,11 @@ DEPENDENCIES:
     pyjwt 2.8.0+         - JWT authentication
     SQLAlchemy 1.4.54+   - Database ORM
 
-Version: 1.1.0
+Version: 1.1.1
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-11-12
+Last Modified: 2026-12-04
 License: MIT
 Status: Development
 """
@@ -126,7 +126,7 @@ from typing import Dict, Any, Optional, cast
 from dotenv import load_dotenv
 from flask import Blueprint, request
 from marshmallow import Schema, fields, validate, ValidationError
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import SQLAlchemyError
 
 # The relative path to the root project directory
@@ -569,7 +569,7 @@ class ManualChangeService(BaseModifyService):
             'part_number': part_number,
             'original_part_id': original_part_id,
             'version_number': new_version,
-            'part_name': changes.get('part_name', old_part.part_name),
+            'part_name_ru': changes.get('part_name', old_part.part_name_ru),
             'part_weight_kg': changes.get('part_weight_kg', old_part.part_weight_kg),
         }
 
@@ -633,7 +633,10 @@ class ManualChangeService(BaseModifyService):
             raise ValueError("Supplier name is required")
 
         supplier = self.session.query(SupplierData).where(
-            SupplierData.supplier_name == supplier_name
+            func.coalesce(
+                SupplierData.supplier_name_en,
+                SupplierData.supplier_name_ch
+            ) == supplier_name
         ).first()
 
         if supplier:
@@ -641,7 +644,7 @@ class ManualChangeService(BaseModifyService):
 
         # Create a SupplierData object by assigning attributes.
         new_supplier = SupplierData()
-        new_supplier.supplier_name = supplier_name
+        new_supplier.supplier_name_en = supplier_name
         new_supplier.localization = localization
         self.apply_audit_fields(new_supplier)
         self.session.add(new_supplier)
@@ -825,7 +828,7 @@ class ManualChangeService(BaseModifyService):
         new_line.line_code = line_code
         new_line.workshop_id = workshop.workshop_id
         if line_name:
-            new_line.line_name = line_name
+            new_line.line_name_en = line_name
 
         self.apply_audit_fields(new_line)
         self.session.add(new_line)
@@ -1378,10 +1381,10 @@ def get_part_versions(part_number):
             SELECT
                 p.part_id,
                 p.version_number,
-                p.part_name,
+                COALESCE(p.part_name_ru, p.part_name_ch) AS part_name,
                 p.part_weight_kg,
                 p.created_at,
-                s.supplier_name,
+                COALESCE(s.supplier_name_en, s.supplier_name_ch) AS supplier_name,
                 ptm.is_active,
                 ptm.deactivated_at
             FROM part_data p
@@ -1473,7 +1476,7 @@ def health_check():
         return {
             'status': 'healthy' if healthy else 'degraded',
             'service': 'MFT Modify API',
-            'version': '1.0.0',
+            'version': '1.1.1',
             'timestamp': datetime.now(MOSCOW_TZ).isoformat(),
             'environment': FLASK_ENV,
             'database': 'healthy' if healthy else 'unhealthy',
@@ -1493,30 +1496,30 @@ def api_documentation():
     """API documentation."""
     return {
         'name': 'MFT Modify API',
-        'version': '1.0.0',
+        'version': '1.1.1',
         'description': 'Manual part modification with virtual breakpoints',
         'endpoints': {
-            '/api/v1/parts/{part_number}/modify': {
+            '/api/mft/modify/parts/{part_number}/modify': {
                 'methods': ['POST'],
                 'auth': ['admin', 'editor'],
                 'description': 'Modify part attributes'
             },
-            '/api/v1/parts/{part_number}/history': {
+            '/api/mft/modify/parts/{part_number}/history': {
                 'methods': ['GET'],
                 'auth': ['viewer', 'editor', 'admin'],
                 'description': 'Get part history'
             },
-            '/api/v1/parts/{part_number}/versions/{version}/rollback': {
+            '/api/mft/modify/parts/{part_number}/versions/{version}/rollback': {
                 'methods': ['POST'],
                 'auth': ['admin', 'editor'],
                 'description': 'Rollback to version'
             },
-            '/api/v1/parts/{part_number}/versions': {
+            '/api/mft/modify/parts/{part_number}/versions': {
                 'methods': ['GET'],
                 'auth': ['viewer', 'editor', 'admin'],
                 'description': 'Get all versions'
             },
-            '/api/v1/health': {
+            '/api/mft/modify/health': {
                 'methods': ['GET'],
                 'auth': 'none',
                 'description': 'Health check'
