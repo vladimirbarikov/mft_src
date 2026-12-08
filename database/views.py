@@ -81,11 +81,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-VERSION: 1.2.0
+VERSION: 1.2.1
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-03
+Last Modified: 2026-12-08
 License: MIT
 Status: Production
 """
@@ -405,7 +405,11 @@ LEFT JOIN breakpoint_data bd_deactivation
 LEFT JOIN part_to_breakpoint ptb ON p.part_id = ptb.new_part_id OR p.part_id = ptb.old_part_id
 LEFT JOIN breakpoint_data bd ON ptb.breakpoint_id = bd.breakpoint_id
 
-LEFT JOIN part_data p2 ON p2.original_part_id = COALESCE(p.original_part_id, p.part_id)
+-- Count the whole version family: the root row has original_part_id = NULL,
+-- so it never matches p2.original_part_id and must be joined by part_id.
+LEFT JOIN part_data p2
+    ON p2.part_id = COALESCE(p.original_part_id, p.part_id)
+    OR p2.original_part_id = COALESCE(p.original_part_id, p.part_id)
 
 GROUP BY
     p.part_id,
