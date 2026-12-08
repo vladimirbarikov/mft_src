@@ -13,6 +13,7 @@ The fixture approach:
 """
 
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,23 @@ from database.database import (  # noqa: E402
     ConfigurationData, TransmissionData, ColorData, LineData,
 )
 
+# Stub out the database connector BEFORE any API module is imported.
+# `endpoints/*_api.py` call `create_app()` at module import time, which
+# tries `connect_to_database()` against real PostgreSQL (with retries).
+# Neuter it so test collection is instant and side-effect free.
+def _no_db_connection(*args, **kwargs):
+    """No-op stand-in for connect_to_database() during tests."""
+    return None
+
+
+try:
+    import dags.tasks.connector as _connector
+    setattr(_connector, "connect_to_database", _no_db_connection)
+except Exception:  # pragma: no cover - defensive fallback
+    _stub = types.ModuleType("dags.tasks.connector")
+    setattr(_stub, "connect_to_database", _no_db_connection)
+    sys.modules["dags.tasks.connector"] = _stub
+
 
 class FakeQuery:
     """Minimal stand-in for sqlalchemy.orm.Query (only .all() is used)."""
@@ -34,9 +52,21 @@ class FakeQuery:
     def __init__(self, rows: list):
         self._rows = rows
 
+    def filter(self, *args, **kwargs):  # no-op for fake rows
+        """Return self; the fake session already serves a pre-filtered set."""
+        return self
+
+    def order_by(self, *args, **kwargs):  # no-op for fake rows
+        """Return self; the fake session already serves rows in fixed order."""
+        return self
+
     def all(self) -> list:
         """Return the canned rows."""
         return list(self._rows)
+
+    def first(self):  # used by get_active_part_details
+        """Return the first canned row or None."""
+        return self._rows[0] if self._rows else None
 
 
 class FakeSession:
@@ -52,12 +82,34 @@ class FakeSession:
     def __init__(self, tables: dict):
         self._tables = tables
         self.query_calls = 0
+        self.commit_calls = 0
+        self.rollback_calls = 0
+        self.closed = False
 
     def query(self, *columns) -> FakeQuery:
-        """Serve canned rows for the model class of the first column."""
+        """
+        Serve canned rows for the model class.
+        
+        Supports both call forms:
+            session.query(ModelClass)             -> first is a class
+            session.query(ModelClass.col_a, ...)  -> first is an InstrumentedAttribute
+        """
         self.query_calls += 1
-        model_cls = columns[0].class_
+        first = columns[0]
+        # Declarative classes are instances of `type` via DeclarativeMeta,
+        # while InstrumentedAttribute is a regular object. This branch keeps
+        # the FakeSession backward compatible with the mapper tests.
+        model_cls = first if isinstance(first, type) else first.class_
         return FakeQuery(self._tables.get(model_cls, []))
+
+    def commit(self) -> None:      # called by _safe_query
+        self.commit_calls += 1
+
+    def rollback(self) -> None:    # called by _safe_query on error
+        self.rollback_calls += 1
+
+    def close(self) -> None:       # called by _safe_query in finally
+        self.closed = True
 
 
 @pytest.fixture
