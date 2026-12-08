@@ -1158,6 +1158,7 @@ def get_part_history(part_number):
                 'part_name': h.part_name,
                 'part_weight_kg': float(h.part_weight_kg) if h.part_weight_kg else None,
                 'supplier_name': h.supplier_name,
+                'model_code': h.model_code,
                 'configuration': h.configuration,
                 'is_active': h.is_active,
                 'breakpoint_number': h.breakpoint_number,
