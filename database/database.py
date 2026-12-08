@@ -351,11 +351,11 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.3.0
+Version: 2.3.1
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-12-02
+Last Modified: 2026-12-08
 License: MIT
 Status: Production
 """
@@ -367,8 +367,7 @@ from sqlalchemy import (
 from sqlalchemy.types import (
     Boolean, Integer, LargeBinary, Numeric, String, SmallInteger, Text
 )
-from sqlalchemy.orm import relationship
-from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import declarative_base, relationship
 
 # Base class for tables (created by Base.metadata.create_all)
 Base = declarative_base()
