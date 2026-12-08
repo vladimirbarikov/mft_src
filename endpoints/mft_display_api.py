@@ -579,6 +579,7 @@ class MFTDisplayAPI(BaseDisplayAPI):
                             "version": h.version_number,
                             "part_name": self.normalize_output("PART_NAME", h.part_name),
                             "supplier_name": self.normalize_output("SUPPLIER_NAME", h.supplier_name),
+                            "model_code": h.model_code,
                             "configuration": self.normalize_output("CONFIGURATION", h.configuration),
                             "is_active": h.is_active,
                             "breakpoint_number": h.breakpoint_number,
