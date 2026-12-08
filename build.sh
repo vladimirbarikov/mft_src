@@ -45,7 +45,7 @@
 #                  apiserver) + wait healthy (worker, apiserver)
 #        GROUP 9:  Additional (adminer, grafana, flower, airflow-cli)
 #        GROUP 10: API Services (mft-upload-api, mft-display-api, bp-display-api,
-#                  part-history-api, mft-modify-api, bp-upload-api)
+#                  part-history-api, mft-modify-api, bp-upload-api, bp-modify-api)
 #
 # SERVICE URLS:
 #   - Airflow API:      http://localhost:8080
@@ -55,6 +55,7 @@
 #   - MFT Display API:  http://localhost:5003
 #   - MFT Modify API:   http://localhost:5004
 #   - BP Upload API:    http://localhost:5005
+#   - BP Modify API:    http://localhost:5007
 #   - Grafana:          http://localhost:3000
 #   - Prometheus:       http://localhost:9090
 #   - Loki:             http://localhost:3100
@@ -69,6 +70,10 @@
 #   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
+#   3.3.0 - Added bp-modify-api to GROUP 10 API services:
+#         - the service was added to docker-compose.yml on 2026-12-07
+#           but was missing from the staged startup, so clean builds
+#           skipped it and it had to be started manually
 #   3.2.0 - Dependency-order fixes + memory limits awareness:
 #         - grafana moved from GROUP 5 to GROUP 9: it depends on
 #           prometheus (service_healthy), which must be waited first
@@ -480,6 +485,7 @@ create_containers_sequentially() {
         "part-history-api"
         "mft-modify-api"
         "bp-upload-api"
+        "bp-modify-api"
     )
 
     # --profile debug: airflow-cli has a compose profile and is excluded
