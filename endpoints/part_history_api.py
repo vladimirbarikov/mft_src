@@ -8,18 +8,18 @@ This module provides endpoints for displaying part change history.
 Uses BaseDisplayAPI for common functionality and database views for performance.
 
 ENDPOINTS:
-    GET /api/parts/{part_number}/history - Get full part change history
-    GET /api/parts/{part_number}/versions - Get all versions with summary
-    GET /api/parts/{part_number}/timeline - Get timeline of changes
-    GET /api/parts/{part_number}/changes - Get changes by breakpoint
-    GET /api/health - Health check
-    GET /api/ - API documentation
+    GET /api/part/history/{part_number}/history - Get full part change history
+    GET /api/part/history/{part_number}/versions - Get all versions with summary
+    GET /api/part/history/{part_number}/timeline - Get timeline of changes
+    GET /api/part/history/{part_number}/changes - Get changes by breakpoint
+    GET /api/part/history/health - Health check
+    GET /api/part/history/ - API documentation
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-08-18
+Last Modified: 2026-12-08
 License: MIT
 Status: Development
 """
@@ -188,7 +188,7 @@ class PartHistoryAPI(BaseDisplayAPI):
                 result = {
                     "success": True,
                     "part_number": self.normalize_output("PART_NUMBER", part_number),
-                    "total_versions": len(history),
+                    "total_versions": summary.total_versions if summary else len({h.part_id for h in history}),
                     "summary": {
                         "total_changes": summary.total_changes if summary else 0,
                         "manual_changes": summary.manual_changes if summary else 0,
@@ -210,6 +210,7 @@ class PartHistoryAPI(BaseDisplayAPI):
                             "part_weight_kg": float(h.part_weight_kg) if h.part_weight_kg else None,
                             "supplier_name": self.normalize_output("SUPPLIER_NAME", h.supplier_name),
                             "localization": self.normalize_output("LOCALIZATION", h.localization),
+                            "model_code": h.model_code,
                             "configuration": self.normalize_output("CONFIGURATION", h.configuration),
                             "is_active": h.is_active,
                             "deactivated_at": h.deactivated_at.isoformat() if h.deactivated_at else None,
@@ -321,7 +322,7 @@ class PartHistoryAPI(BaseDisplayAPI):
                 result = {
                     "success": True,
                     "part_number": self.normalize_output("PART_NUMBER", part_number),
-                    "total_versions": len(versions),
+                    "total_versions": len({v.part_id for v in versions}),
                     "versions": []
                 }
 
@@ -331,6 +332,7 @@ class PartHistoryAPI(BaseDisplayAPI):
                             "version": v.version_number,
                             "part_name": self.normalize_output("PART_NAME", v.part_name),
                             "supplier_name": self.normalize_output("SUPPLIER_NAME", v.supplier_name),
+                            "model_code": v.model_code,
                             "configuration": self.normalize_output("CONFIGURATION", v.configuration),
                             "is_active": v.is_active,
                             "created_at": v.created_at.isoformat() if v.created_at else None,
@@ -439,6 +441,7 @@ class PartHistoryAPI(BaseDisplayAPI):
                                 "change_nature": h.change_nature,
                                 "change_action_type": h.change_action_type,
                                 "supplier_name": self.normalize_output("SUPPLIER_NAME", h.supplier_name),
+                                "model_code": h.model_code,
                                 "configuration": self.normalize_output("CONFIGURATION", h.configuration),
                                 "is_active": h.is_active,
                             }
@@ -550,6 +553,7 @@ class PartHistoryAPI(BaseDisplayAPI):
                                 "version": h.version_number,
                                 "part_name": self.normalize_output("PART_NAME", h.part_name),
                                 "supplier_name": self.normalize_output("SUPPLIER_NAME", h.supplier_name),
+                                "model_code": h.model_code,
                                 "configuration": self.normalize_output("CONFIGURATION", h.configuration),
                                 "is_active": h.is_active,
                                 "change_source": h.change_source,
@@ -998,6 +1002,7 @@ def health_check():
         return jsonify({
             'status': 'healthy' if db_status == 'connected' else 'degraded',
             'service': 'Part History API',
+            'version': '1.1.0',
             'timestamp': datetime.now().isoformat(),
             'environment': FLASK_ENV,
             'database_status': db_status,
@@ -1023,26 +1028,26 @@ def api_documentation():
     try:
         return jsonify({
             'name': 'Part History API',
-            'version': '1.0.0',
+            'version': '1.1.0',
             'description': 'Part change history and version tracking API',
             'endpoints': {
-                '/api/parts/{part_number}/history': {
+                '/api/part/history/{part_number}/history': {
                     'methods': ['GET'],
                     'description': 'Get full change history for a specific part'
                 },
-                '/api/parts/{part_number}/versions': {
+                '/api/part/history/{part_number}/versions': {
                     'methods': ['GET'],
                     'description': 'Get all versions with summary information'
                 },
-                '/api/parts/{part_number}/timeline': {
+                '/api/part/history/{part_number}/timeline': {
                     'methods': ['GET'],
                     'description': 'Get timeline of changes for a part'
                 },
-                '/api/parts/{part_number}/changes': {
+                '/api/part/history/{part_number}/changes': {
                     'methods': ['GET'],
                     'description': 'Get changes grouped by breakpoint'
                 },
-                '/api/parts/health': {
+                '/api/part/history/health': {
                     'methods': ['GET'],
                     'description': 'Health check'
                 }
@@ -1052,6 +1057,7 @@ def api_documentation():
                     'version': 'Version number',
                     'part_name': 'Part name',
                     'supplier_name': 'Supplier name',
+                    'model_code': 'Model code',
                     'configuration': 'Configuration',
                     'is_active': 'Whether version is active',
                     'breakpoint_number': 'Breakpoint number',
