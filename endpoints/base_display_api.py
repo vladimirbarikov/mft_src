@@ -16,11 +16,11 @@ The BaseDisplayAPI class is designed to be inherited by specific display APIs:
     - BPDisplayAPI: Breakpoint history and information
     - PartHistoryAPI: Part change history
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-11-12
+Last Modified: 2026-12-08
 License: MIT
 Status: Development
 """
@@ -107,15 +107,20 @@ class BaseDisplayAPI:
     # Timezone settings
     MOSCOW_TZ = None  # Will be initialized in __init__
 
-    # Audit fields to hide from non-admin users
+    # Audit fields to hide from non-admin users.
+    # NOTE: `created_at` is intentionally NOT listed here — it carries
+    # business data (e.g. part version creation timestamp in v_part_history)
+    # and must be visible to all roles. Hide it per-response if a specific
+    # endpoint needs to.
     AUDIT_FIELDS = {
-        'created_at', 'updated_at',
+        # Sentence case variants
+        'updated_at',
         'created_by_user_id', 'updated_by_user_id',
         'created_by', 'updated_by',
         # Uppercase variants
-        'CREATED_AT', 'UPDATED_AT',
+        'UPDATED_AT',
         'CREATED_BY_USER_ID', 'UPDATED_BY_USER_ID',
-        'CREATED_BY', 'UPDATED_BY'
+        'CREATED_BY', 'UPDATED_BY',
     }
 
     def __init__(self, engine):
