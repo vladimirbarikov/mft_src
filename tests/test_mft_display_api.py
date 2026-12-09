@@ -6,7 +6,7 @@ The Flask endpoints are tested separately in test_mft_display_endpoints.py.
 No real PostgreSQL is touched: the FakeSession fixture from conftest.py
 serves canned view rows.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-08
@@ -17,12 +17,10 @@ Status: Development
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
 from database.views import ActivePartsFullView, PartHistoryView
-from endpoints.mft_display_api import MFTDisplayAPI
 
 
 # ============================================================================
@@ -30,11 +28,9 @@ from endpoints.mft_display_api import MFTDisplayAPI
 # ============================================================================
 
 @pytest.fixture
-def mft_display_api(fake_session):
-    """MFTDisplayAPI wired to the shared fake session (no real PostgreSQL)."""
-    api = MFTDisplayAPI(engine=Mock())
-    api._get_session = lambda: fake_session
-    return api
+def mft_display_api(make_display_api):
+    """MFTDisplayAPI wired to the fake session (no real PostgreSQL)."""
+    return make_display_api()
 
 
 def _active_part_row(**overrides):
@@ -118,7 +114,7 @@ def test_universal_search_normalizes_and_coerces(mft_display_api, fake_session):
         - BaseDisplayAPI normalization rules applied
         - Decimal -> float, datetime -> ISO-8601
     """
-    fake_session._tables[ActivePartsFullView] = [_active_part_row()]
+    fake_session.set_rows(ActivePartsFullView, [_active_part_row()])
 
     result = mft_display_api.universal_search({"part_number": "0912"})
 
@@ -180,7 +176,7 @@ def test_universal_search_normalizes_and_coerces(mft_display_api, fake_session):
 
 def test_universal_search_no_matches(mft_display_api, fake_session):
     """Empty result set yields found=False and a friendly message."""
-    fake_session._tables[ActivePartsFullView] = []
+    fake_session.set_rows(ActivePartsFullView, [])
 
     result = mft_display_api.universal_search({"part_number": "does-not-exist"})
 
@@ -196,10 +192,10 @@ def test_universal_search_no_matches(mft_display_api, fake_session):
 
 def test_part_history_returns_versions(mft_display_api, fake_session):
     """Happy path: versions are mapped to the documented shape."""
-    fake_session._tables[PartHistoryView] = [
+    fake_session.set_rows(PartHistoryView, [
         _history_row(version_number=2),
         _history_row(version_number=1, is_active=False),
-    ]
+    ])
 
     result = mft_display_api.get_part_history("09120006")
 
@@ -219,7 +215,7 @@ def test_part_history_exposes_created_at_to_all_roles(mft_display_api, fake_sess
     as well. BaseDisplayAPI.AUDIT_FIELDS no longer contains `created_at`,
     so _sanitize_data leaves it intact.
     """
-    fake_session._tables[PartHistoryView] = [_history_row()]
+    fake_session.set_rows(PartHistoryView, [_history_row()])
 
     result = mft_display_api.get_part_history("09120006")
 
@@ -236,7 +232,7 @@ def test_part_history_empty_part_number(mft_display_api):
 
 def test_part_history_not_found(mft_display_api, fake_session):
     """Missing part returns status=not_found (mapped to HTTP 404 by decorator)."""
-    fake_session._tables[PartHistoryView] = []
+    fake_session.set_rows(PartHistoryView, [])
 
     result = mft_display_api.get_part_history("MISSING")
 
@@ -250,7 +246,7 @@ def test_part_history_not_found(mft_display_api, fake_session):
 
 def test_active_part_details_returns_normalized_shape(mft_display_api, fake_session):
     """Happy path: normalized subset of the view columns."""
-    fake_session._tables[ActivePartsFullView] = [_active_part_row()]
+    fake_session.set_rows(ActivePartsFullView, [_active_part_row()])
 
     result = mft_display_api.get_active_part_details("09120006")
 
@@ -268,7 +264,7 @@ def test_active_part_details_returns_normalized_shape(mft_display_api, fake_sess
 
 def test_active_part_details_not_found(mft_display_api, fake_session):
     """Missing active part returns status=not_found."""
-    fake_session._tables[ActivePartsFullView] = []
+    fake_session.set_rows(ActivePartsFullView, [])
 
     result = mft_display_api.get_active_part_details("MISSING")
 
