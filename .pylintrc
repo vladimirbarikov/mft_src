@@ -1,0 +1,47 @@
+[MAIN]
+init-hook = "import sys; sys.path.insert(0, '.')"
+
+[MESSAGES CONTROL]
+# --------------------------------------------------------------------------
+# Project-wide disables
+# --------------------------------------------------------------------------
+#
+# Test-suite specific patterns — all of the following are idiomatic in
+# pytest-based tests and produce only noise. Production code that has
+# real problems (unused imports, undefined names, bare excepts, wrong
+# attribute access) is still flagged because those checks are NOT in
+# this list.
+#
+#   redefined-outer-name       - fixtures shadow function parameters
+#   missing-function-docstring - test names are self-documenting
+#   missing-class-docstring    - Test* class names are self-documenting
+#   protected-access           - white-box tests of service internals
+#   import-outside-toplevel    - lazy imports required for stubbing
+#   too-few-public-methods     - test classes with a single method
+#   too-many-public-methods    - test classes grouping many tests
+#   too-many-instance-attributes - fake sessions / models
+#   too-many-arguments         - fake constructors
+#   too-many-positional-arguments - same
+#   super-init-not-called      - fakes that deliberately skip super()
+#   unused-argument            - lambda / mock signatures
+#   use-dict-literal           - dict(kw=...) sometimes clearer
+#   use-implicit-booleaness-not-comparison - explicit is fine
+#   duplicate-code             - row factories shared across test files
+#                                (candidate for a future tests/_helpers.py
+#                                 refactor, tracked separately)
+disable =
+    duplicate-code,
+    import-outside-toplevel,
+    missing-function-docstring,
+    missing-class-docstring,
+    protected-access,
+    redefined-outer-name,
+    super-init-not-called,
+    too-few-public-methods,
+    too-many-arguments,
+    too-many-instance-attributes,
+    too-many-positional-arguments,
+    too-many-public-methods,
+    unused-argument,
+    use-dict-literal,
+    use-implicit-booleaness-not-comparison
