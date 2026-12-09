@@ -43,11 +43,11 @@ DEPENDENCIES:
     - PyJWT 2.8.0+: JWT token handling
     - python-dotenv: Environment variable management
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-08-19
+Last Modified: 2026-12-09
 License: MIT
 Status: Production
 """
@@ -55,7 +55,7 @@ Status: Production
 from pathlib import Path
 import sys
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -166,12 +166,13 @@ def generate_token(
         if role not in valid_roles:
             logger.warning("Invalid role '%s' in token generation, skipping", role)
 
+    now = datetime.now(timezone.utc)
     payload = {
         'sub': username,
         'email': email or username,
         'roles': roles,
-        'exp': datetime.utcnow() + timedelta(hours=expiration_hours),
-        'iat': datetime.utcnow(),
+        'exp': now + timedelta(hours=expiration_hours),
+        'iat': now,
     }
 
     # Add user_id if provided
