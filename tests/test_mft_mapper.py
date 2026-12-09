@@ -1,4 +1,3 @@
-# pylint: disable=wrong-import-position
 """
 Unit tests for dags.tasks.mft_mapper (MFTObjectMapper).
 

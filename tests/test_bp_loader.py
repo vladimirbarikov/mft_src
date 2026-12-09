@@ -1,5 +1,4 @@
 # pylint: disable=wrong-import-position
-# pylint: disable=protected-access
 # pylint: disable=too-many-lines
 """
 Unit tests for dags/tasks/bp_loader.py.

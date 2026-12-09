@@ -1,5 +1,4 @@
 # pylint: disable=wrong-import-position
-# pylint: disable=protected-access
 """
 Unit tests for dags/tasks/bp_mapper.py.
 

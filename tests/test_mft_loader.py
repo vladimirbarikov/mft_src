@@ -1,10 +1,4 @@
 # pylint: disable=too-many-lines
-# pylint: disable=protected-access
-# pylint: disable=redefined-outer-name
-# pylint: disable=unused-argument
-# pylint: disable=missing-function-docstring
-# pylint: disable=missing-class-docstring
-# pylint: disable=too-few-public-methods
 """
 Unit tests for the MFT loader module (dags/tasks/mft_loader.py).
 
