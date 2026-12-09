@@ -11,11 +11,11 @@ The fixture approach:
       and returns rows registered for that model class
     - Query counting allows asserting cache behaviour
 
-Version: 1.2.0
+Version: 1.3.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-23
-Last Modified: 2026-12-08
+Last Modified: 2026-12-09
 License: MIT
 Status: Development
 """
@@ -188,17 +188,16 @@ def mapper(fake_session):
 @pytest.fixture
 def make_display_api(fake_session):
     """
-    Factory: build an MFTDisplayAPI wired to the fake session.
+    Factory: build a BaseDisplayAPI subclass wired to the fake session.
 
-    Isolates the only place in the test suite that touches the protected
-    `_get_session` seam. Every test that needs an API instance should use
-    this factory rather than subclassing or monkey-patching `_get_session`
-    on its own.
+    Defaults to MFTDisplayAPI for backward compatibility with existing
+    tests. Pass a different subclass explicitly, e.g.
+    make_display_api(BPDisplayAPI).
     """
     from endpoints.mft_display_api import MFTDisplayAPI
 
-    def _make():
-        api = MFTDisplayAPI(engine=Mock())
+    def _make(api_cls=MFTDisplayAPI):
+        api = api_cls(engine=Mock())
         # Justification: _get_session is the intended seam for injecting a
         # fake DB session in tests. Patching it here keeps
         # BaseDisplayAPI._safe_query away from a real PostgreSQL.
