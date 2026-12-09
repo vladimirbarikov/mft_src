@@ -10,11 +10,20 @@ The fixture approach:
     - FakeSession inspects the first queried column (``columns[0].class_``)
       and returns rows registered for that model class
     - Query counting allows asserting cache behaviour
+
+Version: 1.2.0
+Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
+Maintainer: PLD Engineering Center
+Created: 2026-11-23
+Last Modified: 2026-12-08
+License: MIT
+Status: Development
 """
 
 import sys
 import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -32,7 +41,7 @@ from database.database import (  # noqa: E402
 # `endpoints/*_api.py` call `create_app()` at module import time, which
 # tries `connect_to_database()` against real PostgreSQL (with retries).
 # Neuter it so test collection is instant and side-effect free.
-def _no_db_connection(*args, **kwargs):
+def _no_db_connection(*_args, **_kwargs):
     """No-op stand-in for connect_to_database() during tests."""
     return None
 
@@ -52,11 +61,11 @@ class FakeQuery:
     def __init__(self, rows: list):
         self._rows = rows
 
-    def filter(self, *args, **kwargs):  # no-op for fake rows
+    def filter(self, *_args, **_kwargs):  # no-op for fake rows
         """Return self; the fake session already serves a pre-filtered set."""
         return self
 
-    def order_by(self, *args, **kwargs):  # no-op for fake rows
+    def order_by(self, *_args, **_kwargs):  # no-op for fake rows
         """Return self; the fake session already serves rows in fixed order."""
         return self
 
@@ -85,6 +94,10 @@ class FakeSession:
         self.commit_calls = 0
         self.rollback_calls = 0
         self.closed = False
+
+    def set_rows(self, model_cls: type, rows: list) -> None:
+        """Replace canned rows served for `model_cls` (public test helper)."""
+        self._tables[model_cls] = rows
 
     def query(self, *columns) -> FakeQuery:
         """
@@ -171,3 +184,26 @@ def mapper(fake_session):
     """MFTObjectMapper instance backed by the fake session."""
     from dags.tasks.mft_mapper import MFTObjectMapper
     return MFTObjectMapper(fake_session)
+
+@pytest.fixture
+def make_display_api(fake_session):
+    """
+    Factory: build an MFTDisplayAPI wired to the fake session.
+
+    Isolates the only place in the test suite that touches the protected
+    `_get_session` seam. Every test that needs an API instance should use
+    this factory rather than subclassing or monkey-patching `_get_session`
+    on its own.
+    """
+    from endpoints.mft_display_api import MFTDisplayAPI
+
+    def _make():
+        api = MFTDisplayAPI(engine=Mock())
+        # Justification: _get_session is the intended seam for injecting a
+        # fake DB session in tests. Patching it here keeps
+        # BaseDisplayAPI._safe_query away from a real PostgreSQL.
+        # pylint: disable-next=protected-access
+        api._get_session = lambda: fake_session
+        return api
+
+    return _make
