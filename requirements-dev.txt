@@ -1,0 +1,18 @@
+# Development / CI tooling — not needed at runtime.
+
+# Base: everything the API services already need (Flask, SQLAlchemy,
+# jwt, marshmallow, ...). Tests import endpoints/* which pull these.
+-r dockerfiles/requirements_api.txt
+
+# Extra runtime dependency used by a test subject module, but not by
+# the API services: dags/tasks/transformer.py imports pypinyin, and
+# tests/test_transformer.py exercises it. Kept out of
+# requirements_api.txt (API does not transliterate) and out of
+# requirements_airflow.txt via -r (Airflow stack is huge and does not
+# support Python 3.14).
+pypinyin>=0.55
+
+# Test runner + coverage + linter
+pytest>=8.0
+pytest-cov>=5.0
+pylint>=3.0
