@@ -3,15 +3,9 @@
 Shared pytest fixtures for MFT Database unit tests.
 
 Provides a fake SQLAlchemy session that serves canned rows per model class,
-so mapper/loader logic can be tested without a real PostgreSQL database.
+so mapper/loader/API logic can be tested without a real PostgreSQL database.
 
-The fixture approach:
-    - MFTObjectMapper calls ``session.query(Model.col_a, Model.col_b).all()``
-    - FakeSession inspects the first queried column (``columns[0].class_``)
-      and returns rows registered for that model class
-    - Query counting allows asserting cache behaviour
-
-Version: 1.3.0
+Version: 1.4.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-23
@@ -19,7 +13,6 @@ Last Modified: 2026-12-09
 License: MIT
 Status: Development
 """
-
 import sys
 import types
 from pathlib import Path
@@ -37,43 +30,95 @@ from database.database import (  # noqa: E402
     ConfigurationData, TransmissionData, ColorData, LineData,
 )
 
-# Stub out the database connector BEFORE any API module is imported.
-# `endpoints/*_api.py` call `create_app()` at module import time, which
-# tries `connect_to_database()` against real PostgreSQL (with retries).
-# Neuter it so test collection is instant and side-effect free.
-def _no_db_connection(*_args, **_kwargs):
-    """No-op stand-in for connect_to_database() during tests."""
-    return None
+
+def pytest_configure(config):
+    """
+    Neuter DB connector calls before pytest collects any test module.
+
+    `endpoints/*_api.py` and `endpoints/base_modify_api.py` import
+    `connect_to_database` / `check_connection` at module scope. Without
+    this stub, module import may hit real PostgreSQL (create_app() in
+    display APIs) or health endpoints in modify APIs would block on a
+    real connection.
+
+    Implemented as a pytest hook (not a module-level try/except) to keep
+    Pylance's module-level analysis clean. `config` is required by the
+    pytest hookspec even though we do not use it.
+    """
+    def _no_db_connection(*_args, **_kwargs):
+        """No-op stand-in for connect_to_database() during tests."""
+        return None
+
+    def _no_db_check(*_args, **_kwargs):
+        """No-op stand-in for check_connection() — always reports False."""
+        return False
+
+    try:
+        import dags.tasks.connector as _connector
+        setattr(_connector, "connect_to_database", _no_db_connection)
+        setattr(_connector, "check_connection", _no_db_check)
+    except ImportError:
+        _stub = types.ModuleType("dags.tasks.connector")
+        setattr(_stub, "connect_to_database", _no_db_connection)
+        setattr(_stub, "check_connection", _no_db_check)
+        sys.modules["dags.tasks.connector"] = _stub
 
 
-try:
-    import dags.tasks.connector as _connector
-    setattr(_connector, "connect_to_database", _no_db_connection)
-except Exception:  # pragma: no cover - defensive fallback
-    _stub = types.ModuleType("dags.tasks.connector")
-    setattr(_stub, "connect_to_database", _no_db_connection)
-    sys.modules["dags.tasks.connector"] = _stub
+class FakeRow(dict):
+    """Minimal stand-in for a SQLAlchemy Row (supports _asdict())."""
+
+    def _asdict(self):
+        """Return the row as a plain dict."""
+        return dict(self)
+
+
+class FakeResult:
+    """Minimal stand-in for sqlalchemy.engine.CursorResult."""
+
+    def __init__(self, scalar_value=None, rows=None):
+        self._scalar = scalar_value
+        self._rows = rows or []
+
+    def scalar(self):
+        """Return the configured scalar value."""
+        return self._scalar
+
+    def all(self):
+        """Return the configured rows."""
+        return list(self._rows)
+
+    def first(self):
+        """Return the first configured row or None."""
+        return self._rows[0] if self._rows else None
 
 
 class FakeQuery:
-    """Minimal stand-in for sqlalchemy.orm.Query (only .all() is used)."""
+    """Minimal stand-in for sqlalchemy.orm.Query."""
 
     def __init__(self, rows: list):
         self._rows = rows
 
-    def filter(self, *_args, **_kwargs):  # no-op for fake rows
+    def filter(self, *_args, **_kwargs):
         """Return self; the fake session already serves a pre-filtered set."""
         return self
 
-    def order_by(self, *_args, **_kwargs):  # no-op for fake rows
+    def where(self, *_args, **_kwargs):
+        """Return self; aliases filter() for SQLAlchemy 1.4 style queries."""
+        return self
+
+    def order_by(self, *_args, **_kwargs):
         """Return self; the fake session already serves rows in fixed order."""
+        return self
+
+    def limit(self, _n):
+        """Return self; the canned rows are short enough for the limit not to matter."""
         return self
 
     def all(self) -> list:
         """Return the canned rows."""
         return list(self._rows)
 
-    def first(self):  # used by get_active_part_details
+    def first(self):
         """Return the first canned row or None."""
         return self._rows[0] if self._rows else None
 
@@ -83,57 +128,96 @@ class FakeSession:
     Minimal stand-in for sqlalchemy.orm.Session.
 
     Args:
-        tables: Mapping of ORM model class to a list of row tuples.
-                Column order inside each tuple must match the order
-                requested by the mapper for that model.
+        tables: Mapping of ORM model class to a list of canned rows.
     """
 
     def __init__(self, tables: dict):
         self._tables = tables
+        # .get(Model, pk) return values — set via set_get_result()
+        self._get_results = {}
+        # .execute(...).scalar() and .all() — set via set_execute_*()
+        self._execute_scalar_value = 0
+        self._execute_rows = []
+
+        # Call counters (read-only for tests)
         self.query_calls = 0
         self.commit_calls = 0
         self.rollback_calls = 0
+        self.flush_calls = 0
         self.closed = False
 
+        # Write-layer tracking
+        self.added = []
+        self.deleted = []
+        self.executed = []  # (query, params) tuples
+
+    # --- configuration hooks (public test API) ---
+
     def set_rows(self, model_cls: type, rows: list) -> None:
-        """Replace canned rows served for `model_cls` (public test helper)."""
+        """Replace canned rows served for `model_cls`."""
         self._tables[model_cls] = rows
 
+    def set_get_result(self, model_cls: type, pk_value, obj) -> None:
+        """Set the return value of a future .get(model_cls, pk_value) call."""
+        self._get_results[(model_cls, pk_value)] = obj
+
+    def set_execute_scalar(self, value) -> None:
+        """Set the scalar returned by future .execute(...).scalar() calls."""
+        self._execute_scalar_value = value
+
+    def set_execute_rows(self, rows: list) -> None:
+        """Set the rows returned by future .execute(...).all() calls."""
+        self._execute_rows = rows
+
+    # --- query API ---
+
     def query(self, *columns) -> FakeQuery:
-        """
-        Serve canned rows for the model class.
-        
-        Supports both call forms:
-            session.query(ModelClass)             -> first is a class
-            session.query(ModelClass.col_a, ...)  -> first is an InstrumentedAttribute
-        """
+        """Serve canned rows for the model class of the first column."""
         self.query_calls += 1
         first = columns[0]
-        # Declarative classes are instances of `type` via DeclarativeMeta,
-        # while InstrumentedAttribute is a regular object. This branch keeps
-        # the FakeSession backward compatible with the mapper tests.
         model_cls = first if isinstance(first, type) else first.class_
         return FakeQuery(self._tables.get(model_cls, []))
 
-    def commit(self) -> None:      # called by _safe_query
+    def get(self, model_cls, pk_value):
+        """Return the object registered via set_get_result(), or None."""
+        return self._get_results.get((model_cls, pk_value))
+
+    # --- write API ---
+
+    def add(self, obj) -> None:
+        self.added.append(obj)
+
+    def add_all(self, objs) -> None:
+        self.added.extend(objs)
+
+    def flush(self) -> None:
+        self.flush_calls += 1
+
+    def delete(self, obj) -> None:
+        self.deleted.append(obj)
+
+    def execute(self, query, params=None) -> FakeResult:
+        self.executed.append((query, params))
+        return FakeResult(self._execute_scalar_value, self._execute_rows)
+
+    def refresh(self, obj) -> None:
+        """No-op: FakeSession does not model server-side refresh."""
+
+    # --- lifecycle ---
+
+    def commit(self) -> None:
         self.commit_calls += 1
 
-    def rollback(self) -> None:    # called by _safe_query on error
+    def rollback(self) -> None:
         self.rollback_calls += 1
 
-    def close(self) -> None:       # called by _safe_query in finally
+    def close(self) -> None:
         self.closed = True
 
 
 @pytest.fixture
 def fake_db_rows() -> dict:
-    """
-    Canned database content for all entity types used by MFTObjectMapper.
-
-    Row layouts mirror the mapper's queries:
-        - standard lookups: (lookup_value, id)
-        - composite lookups: (type, length, width, height, id)
-    """
+    """Canned database content for all entity types used by MFTObjectMapper."""
     return {
         SupplierData: [
             ('Ningbo Minda', 'SUP_00000000-0000-0000-0000-000000000001'),
@@ -185,15 +269,10 @@ def mapper(fake_session):
     from dags.tasks.mft_mapper import MFTObjectMapper
     return MFTObjectMapper(fake_session)
 
+
 @pytest.fixture
 def make_display_api(fake_session):
-    """
-    Factory: build a BaseDisplayAPI subclass wired to the fake session.
-
-    Defaults to MFTDisplayAPI for backward compatibility with existing
-    tests. Pass a different subclass explicitly, e.g.
-    make_display_api(BPDisplayAPI).
-    """
+    """Factory: build a BaseDisplayAPI subclass wired to the fake session."""
     from endpoints.mft_display_api import MFTDisplayAPI
 
     def _make(api_cls=MFTDisplayAPI):
@@ -204,5 +283,22 @@ def make_display_api(fake_session):
         # pylint: disable-next=protected-access
         api._get_session = lambda: fake_session
         return api
+
+    return _make
+
+
+@pytest.fixture
+def make_modify_service(fake_session):
+    """
+    Factory: build a BaseModifyService subclass wired to the fake session.
+
+    Modify services take the session directly in __init__, so no
+    attribute patching is needed. Pass a subclass to test a specific
+    modify API (e.g. make_modify_service(ManualChangeService)).
+    """
+    from endpoints.base_modify_api import BaseModifyService
+
+    def _make(service_cls=BaseModifyService):
+        return service_cls(fake_session)
 
     return _make
