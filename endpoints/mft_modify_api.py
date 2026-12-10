@@ -107,11 +107,11 @@ DEPENDENCIES:
     pyjwt 2.8.0+         - JWT authentication
     SQLAlchemy 1.4.54+   - Database ORM
 
-Version: 1.1.1
+Version: 1.1.2
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-04
+Last Modified: 2026-12-10
 License: MIT
 Status: Development
 """
@@ -221,7 +221,7 @@ class PartChangeSchema(Schema):
     def validate_changes(data):
         """
         Validate changes contain only allowed fields and correct data types.
-        
+
         Типы данных соответствуют моделям из database.py:
         - String поля: str
         - Numeric поля: float (int или float)
@@ -360,6 +360,26 @@ class RollbackSchema(Schema):
 
 
 # ============================================================================
+# SHARED ENDPOINT HELPERS
+# ============================================================================
+
+def _validation_error_response(exc: ValidationError) -> Dict[str, Any]:
+    """
+    Build the standard 400 response for a marshmallow ValidationError.
+
+    Shared by modify_part and rollback_part_version. Kept at module
+    level (not a method) because both endpoints need it and it has no
+    service state.
+    """
+    return {
+        'success': False,
+        'error': 'Validation error',
+        'details': exc.messages,
+        'status_code': 400,
+    }
+
+
+# ============================================================================
 # CORE SERVICE
 # ============================================================================
 
@@ -369,7 +389,7 @@ class ManualChangeService(BaseModifyService):
     def get_active_version(self, part_number: str, model_code: str) -> Optional[Dict[str, Any]]:
         """
         Get currently active version of part for model using ActivePartsFullView.
-        
+
         Использует представление v_active_parts_full, которое уже содержит
         все необходимые данные и фильтрует только активные записи.
         """
@@ -398,7 +418,7 @@ class ManualChangeService(BaseModifyService):
     def get_part_attributes(self, part_id: str) -> Dict[str, Any]:
         """
         Get all attributes of a part version using ActivePartsFullView.
-        
+
         Использует представление v_active_parts_full для получения всех
         атрибутов детали в денормализованном виде.
         """
@@ -1004,7 +1024,11 @@ class ManualChangeService(BaseModifyService):
 def modify_part(part_number):
     """Modify a part with full audit trail."""
     schema = PartChangeSchema()
-    data = schema.load(request.json)
+
+    try:
+        data = schema.load(request.json)
+    except ValidationError as exc:
+        return _validation_error_response(exc)
 
     if not isinstance(data, dict):
         return {
@@ -1210,13 +1234,8 @@ def rollback_part_version(part_number, version):
     # 1. Load the data with error handling.
     try:
         data = schema.load(request.json or {})
-    except ValidationError as e:
-        return {
-            'success': False,
-            'error': 'Validation error',
-            'details': e.messages,
-            'status_code': 400
-        }
+    except ValidationError as exc:
+        return _validation_error_response(exc)
 
     # 2. Check that data is a dictionary.
     if not isinstance(data, dict):
