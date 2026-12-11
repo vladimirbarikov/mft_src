@@ -30,6 +30,10 @@ Thumbs.db
 *.cfg
 *.lock
 
+# Ignoring testing excel files
+/mft_test.xlsx
+/bp_test.xlsx
+
 # Ignoring the dependencies of the local virtual environment
 .mft_db_env/
 venv/
@@ -45,3 +49,6 @@ quarantine/
 
 # Ignoring the Git commit files in root
 /commit_msg.txt
+
+# Ignoring prepare payloads
+/prepare_payload.py
