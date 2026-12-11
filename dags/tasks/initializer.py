@@ -32,7 +32,7 @@ Architecture:
 Dependencies:
     - SQLAlchemy 1.4.54+: ORM and database abstraction layer
     - SQLAlchemy-Utils 0.42.0+: database_exists / create_database utilities
-    - PostgreSQL 12+: Target database system
+    - PostgreSQL 13+: Target database system
 
 Performance Considerations:
     - Intended for one-shot runs (container start, CI, manual), not hot paths
@@ -121,10 +121,10 @@ Usage Example:
     # $ echo $?    # 0 on success, 1 on failure
 
 Maintainer: PLD Engineering Center
-Version: 1.0.0
-Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 12+
+Version: 1.0.1
+Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-11-04
-Last Modified: 2026-11-04
+Last Modified: 2026-12-11
 License: MIT
 Status: Production
 """
