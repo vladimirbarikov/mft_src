@@ -1,0 +1,134 @@
+# Project Backlog
+
+Issues, technical debt and ideas discovered during development that
+are not part of the current sprint. Reviewed monthly; items move up
+into the active sprint when they become relevant.
+
+Legend:
+- 🔴 Critical — security, data loss, blocks production
+- 🟡 Important — bugs, tech debt with real operational impact
+- 🟢 Nice-to-have — refactoring, polish, ergonomics
+
+---
+
+## 🔴 Critical
+
+_(empty)_
+
+---
+
+## 🟡 Important
+
+### Bugs & inconsistencies
+
+- [ ] **`validate_changes` is a dead staticmethod** (`endpoints/mft_modify_api.py`,
+  `endpoints/bp_modify_api.py`, 2026-12-09) — declared as plain `@staticmethod`,
+  never registered via `@validates` on the marshmallow schema, so unknown
+  field names inside `changes` slip past `schema.load()`. Either wire it
+  with `@validates('changes')` (and remove from the direct calls in tests)
+  or drop it and rely on schema-level validation. Decide which.
+
+- [ ] **`process_upload` error responses lack `success: False`**
+  (`endpoints/base_upload_api.py`, 2026-12-11) — returns `{'error': ...}`
+  without the `success` key, unlike display/modify APIs which always
+  return `{'success': False, 'error': ...}`. Inconsistent for API clients.
+  Fix or document as intentional.
+
+- [ ] **`trigger_airflow_dag` logs the entire base64 file content at INFO**
+  (`endpoints/base_upload_api.py:XXX`, 2026-12-11) — `logger.info("Payload: %s", dag_payload)`
+  leaks the full uploaded file into log storage (Loki, potentially 5 MB per
+  upload). Remove the payload from the log line, keep only `file_info.safe_filename`
+  and `file_info.file_size`. Security/privacy impact.
+
+### Security
+
+- [ ] **Audit `except Exception` handlers for missing `exc_info=True`**
+  (`endpoints/*`, `dags/tasks/*`, `database/*`, 2026-12-09) — grep found
+  ~130 `except Exception as unexpected_error` sites; a subset log with
+  `logger.error("...", err)` but no `exc_info=True`, losing the traceback.
+  Run an AST-based audit to isolate only `logger.error` / `logger.exception`
+  without `exc_info`, then add `exc_info=True` or switch to
+  `logger.exception(...)`. Do **not** touch `logger.warning/debug` inside
+  per-row recovery loops — those are expected, not errors. Priority: low
+  for `debug`, medium for `error` in terminal handlers.
+
+### Refactoring & tech debt
+
+- [ ] **Re-enable `broad-exception-caught` (W0718) for non-boundary modules**
+  (`endpoints/`, `dags/tasks/`, `database/`, 2026-12-11) — currently active
+  in `.pylintrc`, but the API layer deliberately catches `Exception` at
+  the HTTP boundary (with `exc_info=True`). After the exc_info audit above,
+  re-scope this check: keep the inline disable at HTTP boundaries only,
+  re-enable for deep business logic (`dags/tasks/*`, `database/*`) where
+  broad catches can hide `TypeError`/`AttributeError`.
+
+- [ ] **Refactor `mft_modify_api.py` and `bp_modify_api.py` complexity**
+  (`mft_modify_api.py:221,531,654,1024,1230`,
+  `bp_modify_api.py:??`, 2026-12-11) — pylint reports R0911 (too-many-return-statements),
+  R0912 (too-many-branches), R0914 (too-many-locals) on several functions.
+  Split `modify_part` / `change_breakpoint_status` / `search_breakpoints`
+  into smaller helpers. Not urgent — functions are long but tested — but
+  maintainability suffers.
+
+---
+
+## 🟢 Nice-to-have
+
+### Code style & cleanup
+
+- [ ] **Extract `tests/_helpers/rows.py`** (`tests/`, 2026-12-09) — row
+  factories (`_active_part_row`, `_history_row`, `_summary_row`, `_bp_details_row`,
+  `_make_bp`, `_make_ptb`, etc.) are duplicated between `test_X_api.py`
+  and `test_X_endpoints.py` for every X. Move to a shared module and import.
+  Then remove `duplicate-code` from `.pylintrc` disable list.
+
+- [ ] **Drop inline `wrong-import-position` from `test_bp_loader.py`
+  / `test_bp_mapper.py`** (`tests/`, 2026-12-11) — the file-level disable
+  is still there in these two files while `test_mft_mapper.py` already
+  removed it. Either add `wrong-import-position` to `.pylintrc` disable
+  and drop all three, or keep all three consistent. Small cleanup.
+
+### Testing
+
+- [ ] **Add `.xls` (legacy) coverage for upload API** (`tests/test_base_upload_api.py`,
+  2026-12-11) — current tests cover only `.xlsx`. `xlrd` cannot write
+  `.xls`, and `oletools` requires a real file on disk, so coverage would
+  need a small fixture file (`tests/fixtures/sample.xls`, ~5 KB). Add
+  only if `.xls` upload is a real use case; otherwise document as
+  out-of-scope.
+
+- [ ] **Property-based tests for filter parsing** (`tests/test_bp_modify_api.py`,
+  2026-12-11) — `_parse_filters`, `_row_matches`, `_parse_pagination` are
+  pure functions with non-trivial branch logic. `hypothesis` could fuzz
+  them for edge cases (empty strings, unicode, extreme numbers). Lower
+  priority than integration tests.
+
+### Ideas
+
+- [ ] **PyJWT version pin** (`dockerfiles/requirements_api.txt`, 2026-12-09) —
+  after the `datetime.utcnow()` fix in `auth.py`, PyJWT serialization of
+  aware datetimes is well-defined, but pinning `pyjwt>=2.10` (or whatever
+  version fixed naive-datetime handling) documents the assumption.
+
+---
+
+## ✅ Recently closed (keep for context, prune after 3 months)
+
+_2026-12-11_
+- ✅ `schema.load()` outside try/except in `bp_modify_api.py` (3 endpoints) —
+  fixed by `except ValidationError` branch in `handle_api_response`.
+- ✅ `schema.load()` outside try/except in `mft_modify_api.py` (`modify_part`) —
+  fixed in-place with `_validation_error_response` (now redundant after
+  the global fix but harmless).
+
+_2026-12-09_
+- ✅ `BaseDisplayAPI.AUDIT_FIELDS` stripped `created_at` for non-admin users —
+  removed from the set; business data reaches viewers now.
+- ✅ `datetime.utcnow()` deprecation in `auth.py` — switched to
+  `datetime.now(timezone.utc)` (also fixed potential non-UTC server bug).
+- ✅ `declarative_base` import — switched to `sqlalchemy.orm.declarative_base`
+  (future-proof for SQLAlchemy 2.0).
+
+_2026-12-08_
+- ✅ `anyio` pytest plugin `CallSpec2` deprecation — silenced via `pytest.ini`.
+- ✅ `pypinyin` `codecs.open()` deprecation — silenced via `pytest.ini`.
