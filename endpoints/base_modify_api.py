@@ -15,11 +15,11 @@ The BaseModifyService class is designed to be inherited by specific modification
     - MFTModifyAPI: ****
     - BPModifyAPI: ****
 
-Version: 1.0.1
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-12
-Last Modified: 2026-12-04
+Last Modified: 2026-12-11
 License: MIT
 Status: Development
 """
@@ -39,6 +39,7 @@ from flask import Flask, jsonify
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from marshmallow import ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -124,6 +125,14 @@ def handle_api_response(f):
                     return jsonify(result), status_code
                 return jsonify(result)
             return result
+
+        except ValidationError as e:                       # NEW
+            logger.debug("Validation error: %s", e.messages)
+            return jsonify({
+                'success': False,
+                'error': 'Validation error',
+                'details': e.messages,
+            }), 400
 
         except ValueError as e:
             return jsonify({
