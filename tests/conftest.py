@@ -5,11 +5,11 @@ Shared pytest fixtures for MFT Database unit tests.
 Provides a fake SQLAlchemy session that serves canned rows per model class,
 so mapper/loader/API logic can be tested without a real PostgreSQL database.
 
-Version: 1.4.0
+Version: 1.4.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-23
-Last Modified: 2026-12-09
+Last Modified: 2026-12-11
 License: MIT
 Status: Development
 """
@@ -75,9 +75,10 @@ class FakeRow(dict):
 class FakeResult:
     """Minimal stand-in for sqlalchemy.engine.CursorResult."""
 
-    def __init__(self, scalar_value=None, rows=None):
+    def __init__(self, scalar_value=None, rows=None, rowcount=0):
         self._scalar = scalar_value
         self._rows = rows or []
+        self.rowcount = rowcount
 
     def scalar(self):
         """Return the configured scalar value."""
@@ -122,6 +123,10 @@ class FakeQuery:
         """Return the first canned row or None."""
         return self._rows[0] if self._rows else None
 
+    def count(self) -> int:
+        """Return len(self._rows); where-clauses are not simulated."""
+        return len(self._rows)
+
 
 class FakeSession:
     """
@@ -138,6 +143,7 @@ class FakeSession:
         # .execute(...).scalar() and .all() — set via set_execute_*()
         self._execute_scalar_value = 0
         self._execute_rows = []
+        self._execute_rowcount = 0
 
         # Call counters (read-only for tests)
         self.query_calls = 0
@@ -169,6 +175,10 @@ class FakeSession:
         """Set the rows returned by future .execute(...).all() calls."""
         self._execute_rows = rows
 
+    def set_execute_rowcount(self, value) -> None:
+        """Set the rowcount returned by future .execute(...) results."""
+        self._execute_rowcount = value
+
     # --- query API ---
 
     def query(self, *columns) -> FakeQuery:
@@ -198,7 +208,11 @@ class FakeSession:
 
     def execute(self, query, params=None) -> FakeResult:
         self.executed.append((query, params))
-        return FakeResult(self._execute_scalar_value, self._execute_rows)
+        return FakeResult(
+            self._execute_scalar_value,
+            self._execute_rows,
+            self._execute_rowcount,
+        )
 
     def refresh(self, obj) -> None:
         """No-op: FakeSession does not model server-side refresh."""
