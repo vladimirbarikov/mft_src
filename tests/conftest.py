@@ -5,7 +5,7 @@ Shared pytest fixtures for MFT Database unit tests.
 Provides a fake SQLAlchemy session that serves canned rows per model class,
 so mapper/loader/API logic can be tested without a real PostgreSQL database.
 
-Version: 1.4.1
+Version: 1.5.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-23
@@ -62,6 +62,21 @@ def pytest_configure(config):
         setattr(_stub, "connect_to_database", _no_db_connection)
         setattr(_stub, "check_connection", _no_db_check)
         sys.modules["dags.tasks.connector"] = _stub
+
+    # Stub ClamAV singleton methods to safe defaults so imports of
+    # endpoints/base_upload_api.py don't attempt a real clamd connection
+    # on dev machines (and so is_available() is deterministic).
+    # Individual tests that need virus-detection behavior re-patch via
+    # monkeypatch.setattr('endpoints.base_upload_api.clamav_scanner...').
+    try:
+        import config.clamav_service as _clamav_module
+        _scanner = getattr(_clamav_module, 'clamav_scanner', None)
+        if _scanner is not None:
+            setattr(_scanner, 'is_available', lambda: False)
+            setattr(_scanner, 'scan_stream',
+                    lambda *_args, **_kwargs: (True, 'clean'))
+    except ImportError:
+        pass
 
 
 class FakeRow(dict):
