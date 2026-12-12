@@ -42,11 +42,11 @@ Environment requirements:
     - Configured .env file with database connection parameters
     - Access to PostgreSQL with administrative privileges
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+
 Maintainer: PLD Engineering Center
 Created: 2025
-Last Modified: 2025
+Last Modified: 2026-12-12
 License: MIT
 Status: Production
 """
@@ -58,9 +58,9 @@ import os
 # Third-party imports
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
-from sqlalchemy import create_engine, text, or_
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.exc import SQLAlchemyError, OperationalError, ProgrammingError, IntegrityError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from werkzeug.security import generate_password_hash
 
 # The relative path to the root project directory
@@ -457,6 +457,8 @@ def delete_user(username: str):
     Delete a database user (PG + soft delete in App DB)
     """
     engine = None
+    session = None  # initialized so the finally guards below are safe
+                    # even when get_db_session() is never reached or raises.
 
     try:
         if not username or not username.strip():
