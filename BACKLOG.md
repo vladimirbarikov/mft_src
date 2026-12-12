@@ -13,21 +13,11 @@ Legend:
 
 ## 🔴 Critical
 
-- [ ] **Rotate all `.env` secrets** (`.env`, 2026-12-12) —
-  `.env` may have been committed to git at some point. Rotate:
-  AIRFLOW_FERNET_KEY, AIRFLOW__API_AUTH__JWT_SECRET,
-  FLASK_SECRET_KEY, ADMIN_API_KEY, CLEANUP_KEY, DB_PASSWORD,
-  AIRFLOW_PASSWORD, _AIRFLOW_WWW_USER_PASSWORD, REDIS_PASSWORD,
-  GRAFANA_ADMIN_PASSWORD, FLOWER_PASSWORD. Also replace any
-  default-valued passwords (`airflow`, `mft_password`, etc.) even
-  if `.env` was never committed — scanners know them.
-  Coordinate with active users: rotating FLASK_SECRET_KEY and
-  AIRFLOW__API_AUTH__JWT_SECRET invalidates all issued JWTs.
-
-- [ ] **Verify `.env` not tracked** (`.gitignore`, 2026-12-12) —
-  run `git log --all -- .env`; if it returns commits, the secrets
-  are in history. Rotation makes old values useless, so history
-  cleanup is optional for a dev project.
+- [ ] **Before production: rotate all secrets** — THIS IS A
+  DEPLOY-TIME requirement, separate from the dev rotation completed
+  on 2026-12-12. Production uses its own `.env`, its own docker
+  volumes, its own Postgres; the secrets currently in `.env` are
+  dev-only and must NOT be copied to prod.
 
 - [ ] **Before production: rotate all secrets**
   Run through this checklist before ANY non-local deployment:
@@ -178,6 +168,35 @@ Legend:
   removed it. Either add `wrong-import-position` to `.pylintrc` disable
   and drop all three, or keep all three consistent. Small cleanup.
 
+### Security (deferred)
+
+- [ ] **Purge `.env` from git history (optional, trigger-gated)**
+  (`git history`, 2026-12-12) — verified: `.env` is in history in
+  two commits:
+    - `a070a4a` (2025-11-22) added `.env` with the then-current
+      secrets (now rotated and useless).
+    - `a7ace3e` (2026-01-05) renamed `.env` to `.env.example`,
+      removing it from tracking.
+
+  **Not urgent**: rotation on 2026-12-12 made all historical
+  secret values invalid, so a reader of `git log` cannot use them
+  to authenticate.
+
+  **Trigger to act**: run `git filter-repo --path .env --invert-paths`
+  (or BFG Repo-Cleaner) BEFORE any of:
+    - making the repository public
+    - adding external contributors
+    - passing a security / compliance audit
+    - transferring the repo to another owner
+
+  **Do NOT** rewrite history casually — `git filter-repo` invalidates
+  every existing clone, breaks open PRs, and requires `--force-push`
+  to every branch. Solo dev + private repo + rotated secrets =
+  zero benefit, only risk. Leave as-is for now.
+
+  Also check `dockerfiles/.env`, `config/.env`, `*.env` for the same
+  pattern before any of the triggers above.
+
 ### Testing
 
 - [ ] **Add `.xls` (legacy) coverage for upload API** (`tests/test_base_upload_api.py`,
@@ -209,6 +228,18 @@ Legend:
 ## ✅ Recently closed (keep for context, prune after 3 months)
 
 _2026-12-12_
+- ✅ Rotated all `.env` secrets (groups A + C) — generated 1 Fernet
+  (AIRFLOW_FERNET_KEY) + 10 × token_hex(32) for
+  AIRFLOW__API_AUTH__JWT_SECRET, FLASK_SECRET_KEY, ADMIN_API_KEY,
+  CLEANUP_KEY, DB_PASSWORD, REDIS_PASSWORD, AIRFLOW_PASSWORD,
+  _AIRFLOW_WWW_USER_PASSWORD, GRAFANA_ADMIN_PASSWORD,
+  FLOWER_PASSWORD. Stack recreated with `docker compose down -v`
+  so Postgres / Redis / Airflow picked up the new passwords; all
+  four Airflow components healthy after restart, 637 tests still
+  passing. `.env.backup` added to `.gitignore`. Group B (service
+  passwords reachable only inside the Docker network) deferred to
+  the pre-production checklist.
+
 - ✅ `role_hierarchy_required` checked the wrong direction
   (`endpoints/auth.py`, 2026-12-12) — the decorator resolved
   `ROLE_HIERARCHY[required_role]` and tested whether the user had
