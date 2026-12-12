@@ -43,11 +43,11 @@ DEPENDENCIES:
     - PyJWT 2.8.0+: JWT token handling
     - python-dotenv: Environment variable management
 
-Version: 1.0.1
+Version: 1.0.2
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-09
+Last Modified: 2026-12-12
 License: MIT
 Status: Production
 """
@@ -520,26 +520,7 @@ def role_required(required_roles: List[str]):
 
 
 def role_hierarchy_required(required_role: str):
-    """
-    Decorator to check user role with hierarchy support.
-
-    Higher roles include lower permissions:
-    - admin > editor > viewer
-
-    Usage:
-        @app.route('/editor-plus')
-        @jwt_required
-        @role_hierarchy_required('editor')
-        def editor_endpoint():
-            return jsonify({'message': 'Editor or higher'})
-
-    Args:
-        required_role: Minimum role required (admin, editor, viewer)
-
-    Returns:
-        401: Authentication required
-        403: Insufficient permissions
-    """
+    """..."""
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
@@ -551,10 +532,16 @@ def role_hierarchy_required(required_role: str):
                     'error': 'Authentication required'
                 }), 401
 
-            # Check if user has the required role or higher
-            allowed_roles = ROLE_HIERARCHY.get(required_role, [required_role])
-
-            if not any(role in user_roles for role in allowed_roles):
+            # ROLE_HIERARCHY[r] = cumulative permission set of role r
+            # (admin -> [admin, editor, viewer], editor -> [editor, viewer], ...).
+            # A user passes when the required role is part of their
+            # effective permission set — i.e. "required_role or higher".
+            # Fall back to the user's own role for unknown roles so that
+            # a hypothetical role not in ROLE_HIERARCHY still matches itself.
+            if not any(
+                required_role in ROLE_HIERARCHY.get(r, [r])
+                for r in user_roles
+            ):
                 return jsonify({
                     'success': False,
                     'error': f'Insufficient permissions. Required role: {required_role} or higher'
