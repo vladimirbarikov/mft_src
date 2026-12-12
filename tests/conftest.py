@@ -5,11 +5,11 @@ Shared pytest fixtures for MFT Database unit tests.
 Provides a fake SQLAlchemy session that serves canned rows per model class,
 so mapper/loader/API logic can be tested without a real PostgreSQL database.
 
-Version: 1.5.0
+Version: 1.5.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-23
-Last Modified: 2026-12-11
+Last Modified: 2026-12-12
 License: MIT
 Status: Development
 """
@@ -116,6 +116,10 @@ class FakeQuery:
 
     def filter(self, *_args, **_kwargs):
         """Return self; the fake session already serves a pre-filtered set."""
+        return self
+
+    def filter_by(self, **_kwargs):
+        """Return self; aliases SQLAlchemy's keyword-equality filter."""
         return self
 
     def where(self, *_args, **_kwargs):
