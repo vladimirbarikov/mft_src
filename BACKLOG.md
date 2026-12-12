@@ -13,7 +13,40 @@ Legend:
 
 ## 🔴 Critical
 
-_(empty)_
+- [ ] **Rotate all `.env` secrets** (`.env`, 2026-12-12) —
+  `.env` may have been committed to git at some point. Rotate:
+  AIRFLOW_FERNET_KEY, AIRFLOW__API_AUTH__JWT_SECRET,
+  FLASK_SECRET_KEY, ADMIN_API_KEY, CLEANUP_KEY, DB_PASSWORD,
+  AIRFLOW_PASSWORD, _AIRFLOW_WWW_USER_PASSWORD, REDIS_PASSWORD,
+  GRAFANA_ADMIN_PASSWORD, FLOWER_PASSWORD. Also replace any
+  default-valued passwords (`airflow`, `mft_password`, etc.) even
+  if `.env` was never committed — scanners know them.
+  Coordinate with active users: rotating FLASK_SECRET_KEY and
+  AIRFLOW__API_AUTH__JWT_SECRET invalidates all issued JWTs.
+
+- [ ] **Verify `.env` not tracked** (`.gitignore`, 2026-12-12) —
+  run `git log --all -- .env`; if it returns commits, the secrets
+  are in history. Rotation makes old values useless, so history
+  cleanup is optional for a dev project.
+
+- [ ] **Before production: rotate all secrets**
+  Run through this checklist before ANY non-local deployment:
+  - [ ] AIRFLOW_FERNET_KEY
+  - [ ] AIRFLOW__API_AUTH__JWT_SECRET
+  - [ ] FLASK_SECRET_KEY
+  - [ ] ADMIN_API_KEY
+  - [ ] CLEANUP_KEY
+  - [ ] DB_PASSWORD (and update Postgres: ALTER USER ... WITH PASSWORD)
+  - [ ] AIRFLOW_PASSWORD
+  - [ ] _AIRFLOW_WWW_USER_PASSWORD
+  - [ ] REDIS_PASSWORD
+  - [ ] GRAFANA_ADMIN_PASSWORD
+  - [ ] FLOWER_PASSWORD
+  - [ ] ALLOWED_ORIGINS: replace "*" with explicit domains
+  - [ ] Docker compose: bind ports to 127.0.0.1 instead of 0.0.0.0
+  - [ ] FLASK_DEBUG=false
+  - [ ] FLASK_ENV=production
+  - [ ] Verify .env not in git history: `git log --all -- .env`
 
 ---
 
@@ -161,6 +194,10 @@ _(empty)_
   priority than integration tests.
 
 ### Ideas
+- [ ] **Update Airflow healthcheck URL for 3.x** (`docker-compose.yml`,
+  2026-12-12) — `/health` redirects to `/api/v2/monitor/health` in
+  Airflow 3.x. If a compose healthcheck or Prometheus probe targets
+  `/health`, update it.
 
 - [ ] **PyJWT version pin** (`dockerfiles/requirements_api.txt`, 2026-12-09) —
   after the `datetime.utcnow()` fix in `auth.py`, PyJWT serialization of
@@ -172,6 +209,19 @@ _(empty)_
 ## ✅ Recently closed (keep for context, prune after 3 months)
 
 _2026-12-12_
+- ✅ `role_hierarchy_required` checked the wrong direction
+  (`endpoints/auth.py`, 2026-12-12) — the decorator resolved
+  `ROLE_HIERARCHY[required_role]` and tested whether the user had
+  any of those roles. Since `ROLE_HIERARCHY['editor'] =
+  ['editor', 'viewer']`, an `editor`-gated route let viewers in
+  and locked admins out — the exact inverse of "editor or higher"
+  from the docstring. Not user-visible: no endpoint in the codebase
+  actually uses `role_hierarchy_required` (everything goes through
+  the flat `role_required`). Fixed by testing membership of
+  `required_role` inside the *user's* cumulative permission set
+  instead. Tested by test_admin_satisfies_editor /
+  test_viewer_denied in the new test_auth.py.
+
 - ✅ `delete_user` UnboundLocalError when app DB is down
   (`endpoints/user_manager_api.py`) — `session` was assigned inside
   the try body but read in `finally: if session:`. Every early-return
