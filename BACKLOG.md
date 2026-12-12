@@ -52,6 +52,18 @@ _(empty)_
   per-row recovery loops — those are expected, not errors. Priority: low
   for `debug`, medium for `error` in terminal handlers.
 
+- [ ] **SQL injection risk in `delete_user`** (`endpoints/user_manager_api.py`,
+  `delete_user:511-517`, 2026-12-12) —
+  `text(f"REVOKE ALL PRIVILEGES FROM {username}")` and
+  `text(f"DROP ROLE IF EXISTS {username}")` interpolate the path
+  parameter into raw SQL without quoting or validation. psycopg2
+  rejects multi-statement queries by default, so exploitability is
+  low, but this is an anti-pattern that bypasses parameter binding
+  and will trip a security audit. Fix: validate
+  `username.isidentifier()` on entry, then use
+  `sqlalchemy.sql.compiler` identifier quoting (or
+  `quoted_name(username, True)`) for REVOKE/DROP.
+
 ### Refactoring & tech debt
 
 - [ ] **Re-enable `broad-exception-caught` (W0718) for non-boundary modules**
@@ -62,13 +74,58 @@ _(empty)_
   re-enable for deep business logic (`dags/tasks/*`, `database/*`) where
   broad catches can hide `TypeError`/`AttributeError`.
 
-- [ ] **Refactor `mft_modify_api.py` and `bp_modify_api.py` complexity**
-  (`mft_modify_api.py:221,531,654,1024,1230`,
-  `bp_modify_api.py:??`, 2026-12-11) — pylint reports R0911 (too-many-return-statements),
-  R0912 (too-many-branches), R0914 (too-many-locals) on several functions.
-  Split `modify_part` / `change_breakpoint_status` / `search_breakpoints`
-  into smaller helpers. Not urgent — functions are long but tested — but
-  maintainability suffers.
+- [ ] **Refactor high-complexity functions across the API layer**
+  (`mft_modify_api.py:221,531,654,1024,1230`, `bp_modify_api.py`,
+  `user_manager_api.py:128,287,455`, 2026-12-12) — pylint reports
+  R0911 (too-many-return-statements), R0912 (too-many-branches),
+  R0914 (too-many-locals), R0915 (too-many-statements) on:
+    - `mft_modify_api.py`: `modify_part`, `rollback_part_version`
+    - `bp_modify_api.py`: `modify_breakpoint`,
+      `change_breakpoint_status`, `create_notification`
+    - `user_manager_api.py`: `create_user`, `test_user_connection`,
+      `delete_user`
+
+  Split each into smaller private helpers (e.g.
+  `_validate_create_payload`, `_sync_user_to_app_db`,
+  `_drop_pg_role`, `_format_breakpoint_row`). Not urgent — the
+  functions are long but fully tested — but maintainability suffers
+  and each new feature has to navigate a 200-line function.
+
+- [ ] **`user_manager_api.py` — inconsistent error-handling pattern**
+  (`endpoints/user_manager_api.py`, 2026-12-11) — standalone
+  `Flask(__name__)` in module scope, per-endpoint `try/except`,
+  no `handle_api_response` decorator, no rate limiting. Every other
+  API module uses `create_modify_app` / `create_app` + shared
+  decorators. Candidate for a follow-up refactor after the auth
+  test suite lands. Keeping it as-is for now: the module works and
+  is fully tested.
+
+### Code style & cleanup
+
+- [ ] **`user_manager_api.py` — `.env` path inconsistent**
+  (`endpoints/user_manager_api.py`, 2026-12-11) —
+  `load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))`
+  looks for `.env` inside `endpoints/`, while every other module
+  uses `PROJECT_ROOT / '.env'`. Currently a no-op (no `.env` in
+  `endpoints/`), but if someone drops one there, it will silently
+  override the project config. Align with the rest of the codebase.
+
+- [ ] **`user_manager_api.py` — `JSON_AS_ASCII` deprecated**
+  (`endpoints/user_manager_api.py`, 2026-12-11) —
+  `app.config['JSON_AS_ASCII'] = False` is a Flask 1.x key,
+  deprecated since Flask 2.2 (moved to `app.json.ensure_ascii`).
+  Silent no-op. Either migrate to `app.json.ensure_ascii = False`
+  or drop the line.
+
+- [ ] **`user_manager_api.py` — `SessionMaker` non-snake-case local**
+  (`endpoints/user_manager_api.py:121`, 2026-12-12) — local variable
+  `SessionMaker` in `get_db_session` triggers pylint C0103 (invalid-name).
+  Rename to `session_maker`. Trivial; batch with any other edit in the file.
+
+- [ ] **`user_manager_api.py` — unnecessary `elif` after `return`**
+  (`endpoints/user_manager_api.py:524`, 2026-12-12) — in `delete_user`'s
+  `except ProgrammingError` block the second branch uses `elif` after a
+  preceding `return` (pylint R1705). Replace with `if`. Trivial.
 
 ---
 
@@ -113,6 +170,16 @@ _(empty)_
 ---
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
+
+_2026-12-12_
+- ✅ `delete_user` UnboundLocalError when app DB is down
+  (`endpoints/user_manager_api.py`) — `session` was assigned inside
+  the try body but read in `finally: if session:`. Every early-return
+  guard and every `RuntimeError` from `get_db_session()` triggered
+  `UnboundLocalError`, which Flask test mode re-raised (and prod mode
+  converted to a generic HTML 500). Fixed by `session = None` at the
+  top of `delete_user`; new regression test verifies the PG role is
+  still dropped when only the app DB is down.
 
 _2026-12-11_
 - ✅ `schema.load()` outside try/except in `bp_modify_api.py` (3 endpoints) —
