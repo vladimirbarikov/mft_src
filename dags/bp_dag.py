@@ -91,8 +91,8 @@ def bp_etl_pipeline():
         #  - Speed up DAG loading (from 30+ seconds to < 2 seconds)
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
-        from dags.tasks.serializer import serialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.extractor import create_main_df  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.extractor import create_main_df  # pylint: disable=import-outside-toplevel
 
         context = get_current_context()
 
@@ -180,8 +180,8 @@ def bp_etl_pipeline():
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
         from config.columns_config import BREAKPOINT_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Extracting breakpoint data..."
@@ -227,8 +227,8 @@ def bp_etl_pipeline():
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
         from config.columns_config import PART_BEFORE_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Extracting parts-before data..."
@@ -274,8 +274,8 @@ def bp_etl_pipeline():
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
         from config.columns_config import PART_AFTER_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Extracting parts-after data..."
@@ -322,8 +322,8 @@ def bp_etl_pipeline():
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
         from config.columns_config import PART_TO_BREAKPOINT_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.extractor import create_specialized_df  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Extracting parts-to-breakpoint-specific data..."
@@ -371,13 +371,13 @@ def bp_etl_pipeline():
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
         import polars as pl  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.transformer import (  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.transformer import (  # pylint: disable=import-outside-toplevel
             columns_to_lowercase,
             convert_to_string,
             basic_clean_text,
         )
-        from dags.tasks.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
+        from dags.common.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Transforming breakpoint data..."
@@ -471,8 +471,8 @@ def bp_etl_pipeline():
         #  - Reduce memory consumption
         import polars as pl  # pylint: disable=import-outside-toplevel
         from config.columns_config import PART_BEFORE_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.transformer import (  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.transformer import (  # pylint: disable=import-outside-toplevel
             columns_to_lowercase,
             convert_to_string,
             convert_to_int64,
@@ -481,7 +481,7 @@ def bp_etl_pipeline():
             advanced_clean_text,
             pinyin_conversion,
         )
-        from dags.tasks.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
+        from dags.common.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Transforming parts-before data..."
@@ -584,8 +584,8 @@ def bp_etl_pipeline():
         #  - Reduce memory consumption
         import polars as pl  # pylint: disable=import-outside-toplevel
         from config.columns_config import PART_AFTER_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.transformer import (  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.transformer import (  # pylint: disable=import-outside-toplevel
             columns_to_lowercase,
             convert_to_string,
             convert_to_int64,
@@ -594,7 +594,7 @@ def bp_etl_pipeline():
             advanced_clean_text,
             pinyin_conversion,
         )
-        from dags.tasks.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
+        from dags.common.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Transforming parts-after data..."
@@ -723,13 +723,13 @@ def bp_etl_pipeline():
         #  - Reduce memory consumption
         import polars as pl  # pylint: disable=import-outside-toplevel
         from config.columns_config import PART_TO_BREAKPOINT_COLS  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.transformer import (  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.transformer import (  # pylint: disable=import-outside-toplevel
             columns_to_lowercase,
             convert_to_string,
             basic_clean_text,
         )
-        from dags.tasks.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
+        from dags.common.enum_validator import enum_validate_all  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Transforming parts-to-breakpoint data..."
@@ -822,7 +822,7 @@ def bp_etl_pipeline():
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
         import polars as pl  # pylint: disable=import-outside-toplevel
-        from dags.tasks.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import serialize_df, deserialize_df  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Assembling part-to-breakpoint junction records..."
@@ -960,8 +960,8 @@ def bp_etl_pipeline():
         #  - Speed up DAG loading (from 30+ seconds to < 2 seconds)
         #  - Reduce the load on the Scheduler
         #  - Reduce memory consumption
-        from dags.tasks.serializer import deserialize_df  # pylint: disable=import-outside-toplevel
-        from dags.tasks.bp_loader import load_bp_pipeline  # pylint: disable=import-outside-toplevel
+        from dags.common.serializer import deserialize_df  # pylint: disable=import-outside-toplevel
+        from dags.bp.bp_loader import load_bp_pipeline  # pylint: disable=import-outside-toplevel
 
         logger.info(
             "Loading BP pipeline data..."
