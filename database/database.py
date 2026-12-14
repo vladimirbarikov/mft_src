@@ -62,6 +62,7 @@ DATABASE ENUM TYPES, MODELS AND TABLES:
     - part_to_model              - Parts ↔ Models ↔ Configurations (with quantity per vehicle)
     - part_to_line               - Parts ↔ Production lines
     - part_to_color              - Parts ↔ Colors (M:N)
+    - part_to_supplier           - Parts ↔ Suppliers (M:N, dual sourcing; v2.4.0)
     - part_to_breakpoint         - Part version history through breakpoints
     - configuration_to_transmission - SOFT allow-list of (configuration, transmission) combinations
     - batch_to_vehicle           - Allowed vehicle combinations for a batch
@@ -79,7 +80,7 @@ STORED INFORMATION:
    - Identifiers: PART_ID, PART_NUMBER
    - Description: name, weight (kg) with CheckConstraint (>= 0)
    - Drawing/photo: optional binary file (image or PDF)
-   - Supplier relationship (ForeignKey with RESTRICT on delete)
+   - Suppliers: M:N via part_to_supplier (dual sourcing); part_data.supplier_id = primary supplier (transition)
    - Color: M:N via part_to_color (one part may exist in several colors)
    - Versioning: original_part_id, version_number
    - Soft delete support: deactivated_by_breakpoint_id, computed is_active
@@ -138,7 +139,8 @@ STORED INFORMATION:
      (2026-07-06_configuration.xlsx) and then maintained via API
 
 10. TECHNICAL CHANGES (breakpoint_data):
-    - Breakpoint number (unique, mandatory) and date
+    - Breakpoint number (unique, mandatory); dates: breakpoint_date_plan/_fact/_feedback
+      (all nullable until known, v2.4.0)
     - Entry date into the system (auto-generated)
     - Batch information (plan / fact / feedback)
     - Description of change and solution
@@ -271,7 +273,7 @@ IMPLEMENTATION FEATURES:
         * pg_role_name (PostgreSQL roles, managed by user_roles.py)
 
 RELATIONSHIP STRUCTURE:
-    - Supplier (1) ↔ (N) Part (N) ↔ (N) Box (N) ↔ (N) Pallet
+    - Supplier (M) ↔ (N) Part (via part_to_supplier) (N) ↔ (N) Box (N) ↔ (N) Pallet
     - Part (N) ↔ (N) Model (with Configuration)
     - Part (N) ↔ (N) Color
     - Part (N) ↔ (N) Line (N) ↔ (1) Workshop
@@ -351,11 +353,11 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.3.1
+Version: 2.4.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-12-08
+Last Modified: 2026-12-14
 License: MIT
 Status: Production
 """
@@ -458,7 +460,8 @@ class SupplierData(Base):
             - localization: 'yes'=local, 'no'=foreign (affects customs)
             ---
             RELATIONSHIPS:
-            - One supplier produces many parts (1:N with PartData)
+            - Suppliers ↔ parts: M:N via part_to_supplier (dual sourcing, v2.4.0);
+              'parts' = primary-supplier view (transition)
             ---
             BUSINESS RULES:
             - City is mandatory for logistics planning
@@ -550,6 +553,11 @@ class SupplierData(Base):
         back_populates='supplier',
         lazy='selectin'
     )
+    part_links = relationship(
+        'PartToSupplier',
+        back_populates='supplier',
+        lazy='select'
+    )
     breakpoint_changes = relationship(
         'PartToBreakpoint',
         foreign_keys='PartToBreakpoint.supplier_id',
@@ -593,22 +601,22 @@ class PartData(Base):
             - supplier_id: References supplier_data
             - is_active: Computed property - True if part has at least one active model association
             - deactivated_by_breakpoint_id: Which breakpoint caused deactivation
-              (deactivated_at is computed from breakpoint_date)
+              (deactivated_at is computed from breakpoint dates)
             - original_part_id: First version of this part (for grouping versions)
             - version_number: Version number (1, 2, 3, ...)
             ---
             RELATIONSHIPS:
             - Many-to-Many with: ModelData, LineData, BoxData, BreakpointData
-            - Many-to-One with: SupplierData
+            - Many-to-Many with: SupplierData (via part_to_supplier, v2.4.0); supplier_id = primary supplier (transition)
             ---
             BUSINESS RULES:
             - Part number follows corporate standard
             - Weight critical for logistics costing
-            - Each part has exactly one supplier
+            - supplier_id holds the primary supplier; the full list (dual sourcing) lives in part_to_supplier
             - Parts are never physically deleted, only deactivated (soft delete)
             - Historical data in part_to_breakpoint remains valid
-            - deactivated_at is ALWAYS derived from breakpoint_date
-            - Single source of truth: breakpoint_data.breakpoint_date
+            - deactivated_at is ALWAYS derived from COALESCE(breakpoint_date_fact, breakpoint_date_plan)
+            - Single source of truth: breakpoint_data breakpoint dates
             ---
             AUDIT:
             - created_at: When the record was created
@@ -655,14 +663,17 @@ class PartData(Base):
     supplier_id = Column(
         String(40),
         ForeignKey('supplier_data.supplier_id', ondelete='RESTRICT'),
-        nullable=False
+        nullable=False,
+        comment="Primary supplier (transition period); the complete supplier list "
+                "including dual sourcing is in part_to_supplier"
     )
     # Versioning fields
     deactivated_by_breakpoint_id = Column(
         String(40),
         ForeignKey('breakpoint_data.breakpoint_id', ondelete='SET NULL'),
         nullable=True,
-        comment="References the breakpoint that caused deactivation. Deactivation date is derived from breakpoint_date."
+        comment="References the breakpoint that caused deactivation. "
+                "Deactivation date is derived from COALESCE(breakpoint_date_fact, breakpoint_date_plan)"
     )
     original_part_id = Column(
         String(40),
@@ -702,6 +713,12 @@ class PartData(Base):
         'SupplierData',
         back_populates='parts',
         lazy='joined'
+    )
+    suppliers = relationship(
+        'PartToSupplier',
+        back_populates='part',
+        lazy='selectin',
+        cascade='all, delete-orphan'
     )
     boxes = relationship(
         'PartToBox',
@@ -773,7 +790,7 @@ class PartData(Base):
         """
         Part deactivation date.
         
-        ALWAYS taken from breakpoint_data.breakpoint_date,
+        ALWAYS taken from breakpoint_data: COALESCE(breakpoint_date_fact, breakpoint_date_plan),
         which guarantees a single source of truth.
         
         Returns:
@@ -781,7 +798,8 @@ class PartData(Base):
                              that deactivated the part
         """
         if self.deactivated_by_breakpoint_id and self.deactivation_breakpoint:
-            return self.deactivation_breakpoint.breakpoint_date
+            bp = self.deactivation_breakpoint
+            return bp.breakpoint_date_fact or bp.breakpoint_date_plan
         return None
 
     @property
@@ -2080,7 +2098,7 @@ class BreakpointData(Base):
     __tablename__ = 'breakpoint_data'
     __table_args__ = (
         Index('idx_breakpoint_number', 'breakpoint_number'),
-        Index('idx_breakpoint_date', 'breakpoint_date'),
+        Index('idx_breakpoint_date_plan', 'breakpoint_date_plan'),
         Index('idx_breakpoint_created_at', 'created_at'),
         Index('idx_breakpoint_batch_plan', 'batch_plan'),
         Index('idx_breakpoint_batch_fact', 'batch_fact'),
@@ -2098,7 +2116,8 @@ class BreakpointData(Base):
                 * BPYYNNNNNN — automatic (e.g. BP26000000)
                 * MANYYNNNNN — manual     (e.g. MAN2600001)
             - breakpoint_status: Execution status of breakpoint
-            - breakpoint_date: When change takes effect
+            - breakpoint_date_plan/_fact/_feedback: planned/actual/reported effective dates
+              (matched to batch_plan/batch_fact/batch_feedback; NULL until known)
             - batch_plan: Planned batch number
             - batch_fact: Real batch number
             - batch_feedback: Feedback on the batch (from Excel)
@@ -2124,7 +2143,7 @@ class BreakpointData(Base):
             ---
             INDEXES:
             - idx_breakpoint_number: For breakpoint lookups
-            - idx_breakpoint_date: For date range queries
+            - idx_breakpoint_date_plan: For date range queries
             - idx_breakpoint_domain: For domain filtering
             - idx_breakpoint_nature: For nature filtering
             - idx_breakpoint_domain_nature: For combined filtering
@@ -2160,9 +2179,24 @@ class BreakpointData(Base):
         String(100),
         nullable=True
     )
-    breakpoint_date = Column(
+    breakpoint_date_plan = Column(
         DateTime(),
-        nullable=False
+        nullable=True,
+        comment="Planned effective date matching batch_plan (BP G-BOM 'In Stock' "
+                "batch or BP pipeline 'Change Date'); NULL until known"
+    )
+    breakpoint_date_fact = Column(
+        DateTime(),
+        nullable=True,
+        comment="Actual effective date matching batch_fact — derived from the "
+                "production plan (ProductionPlanData.batch/batch_date) "
+                "or entered manually"
+    )
+    breakpoint_date_feedback = Column(
+        DateTime(),
+        nullable=True,
+        comment="Effective date reported by production feedback (batch_feedback); "
+                "may differ from breakpoint_date_fact"
     )
     description_ch = Column(
         Text,
@@ -3798,9 +3832,10 @@ class PartToModel(Base):
     # Properties
     @property
     def deactivated_at(self):
-        """Deactivation date derived from breakpoint_date"""
-        if self.deactivated_by_breakpoint_id and self.deactivation_breakpoint:
-            return self.deactivation_breakpoint.breakpoint_date
+        """Deactivation date: COALESCE(breakpoint_date_fact, breakpoint_date_plan)"""
+        if self.deactivation_breakpoint:
+            bp = self.deactivation_breakpoint
+            return bp.breakpoint_date_fact or bp.breakpoint_date_plan
         return None
 
 
@@ -3949,6 +3984,87 @@ class PartToLine(Base):
     line = relationship(
         'LineData',
         back_populates='parts'
+    )
+    created_by = relationship(
+        'UserData',
+        foreign_keys=[created_by_user_id],
+        lazy='select'
+    )
+    updated_by = relationship(
+        'UserData',
+        foreign_keys=[updated_by_user_id],
+        lazy='select'
+    )
+
+
+class PartToSupplier(Base):
+    '''
+    Junction table used to organize many-to-many relationships
+    between two main entities: PartData and SupplierData.
+    '''
+    __tablename__ = 'part_to_supplier'
+    __table_args__ = (
+        Index('idx_pts_part_id', 'part_id'),
+        Index('idx_pts_supplier_id', 'supplier_id'),
+        Index('idx_pts_composite', 'part_id', 'supplier_id'),
+        {
+            'comment': """
+            PURPOSE: Many-to-many relationship: Parts ↔ Suppliers (dual sourcing)
+            ---
+            COLUMN DESCRIPTION:
+            - part_id: References part_data
+            - supplier_id: References supplier_data
+            ---
+            BUSINESS RULES:
+            - One part may be delivered by several suppliers (dual sourcing,
+              e.g. BP G-BOM 'Supplier Name' with comma-separated values)
+            - One supplier may deliver several parts
+            - PartData.supplier_id still holds the primary supplier during the
+              transition period; this table is the complete supplier list
+            - Introduced in v2.4.0; bp_interaction_api writes both
+            """
+        },
+    )
+    part_id = Column(
+        String(40),
+        ForeignKey('part_data.part_id', ondelete='CASCADE'),
+        primary_key=True
+    )
+    supplier_id = Column(
+        String(40),
+        ForeignKey('supplier_data.supplier_id', ondelete='RESTRICT'),
+        primary_key=True,
+        comment="The supplier cannot be removed if it is linked to parts!"
+    )
+    # Audit fields
+    created_at = Column(
+        DateTime,
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime,
+        nullable=True,
+        onupdate=func.now()
+    )
+    created_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+    updated_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+    # Relationships
+    part = relationship(
+        'PartData',
+        back_populates='suppliers'
+    )
+    supplier = relationship(
+        'SupplierData',
+        back_populates='part_links'
     )
     created_by = relationship(
         'UserData',
