@@ -15,11 +15,11 @@ The BaseModifyService class is designed to be inherited by specific modification
     - MFTModifyAPI: ****
     - BPModifyAPI: ****
 
-Version: 1.1.0
+Version: 1.1.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-12
-Last Modified: 2026-12-11
+Last Modified: 2026-12-14
 License: MIT
 Status: Development
 """
@@ -188,7 +188,7 @@ class BaseModifyService:
         bp = BreakpointData()
         bp.breakpoint_number = breakpoint_number
         bp.breakpoint_status = 'closed'
-        bp.breakpoint_date = datetime.now(MOSCOW_TZ)
+        bp.breakpoint_date_fact = datetime.now(MOSCOW_TZ)
         bp.description_ru = description.strip()
         bp.solution_ru = f"Manual change by {changed_by}"
         bp.change_domain = change_domain
