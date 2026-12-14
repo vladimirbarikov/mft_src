@@ -231,6 +231,7 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-mft_password}
       DB_MAX_RETRIES: ${DB_MAX_RETRIES:-5}
       DB_RETRY_DELAY: ${DB_RETRY_DELAY:-2}
+      PYTHONPATH: /app
     volumes:
       - ${AIRFLOW_PROJ_DIR:-.}/dags:/app/dags:ro
       - ${AIRFLOW_PROJ_DIR:-.}/database:/app/database:ro
@@ -702,7 +703,7 @@ services:
       MFT_UPLOAD_API_PORT: ${MFT_UPLOAD_API_PORT:-5002}
       AIRFLOW_AUTH_METHOD: jwt
       AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-change-me-in-production}
-    command: python /app/endpoints/mft_upload_api.py
+    command: python /app/endpoints/upload/mft_upload_api.py
     ports:
       - "5002:5002"
     depends_on:
@@ -727,7 +728,7 @@ services:
     environment:
       <<: *api-env
       MFT_DISPLAY_API_PORT: ${MFT_DISPLAY_API_PORT:-5003}
-    command: python /app/endpoints/mft_display_api.py
+    command: python /app/endpoints/display/mft_display_api.py
     ports:
       - "5003:5003"
     depends_on:
@@ -748,7 +749,7 @@ services:
     environment:
       <<: *api-env
       BP_DISPLAY_API_PORT: ${BP_DISPLAY_API_PORT:-5000}
-    command: python /app/endpoints/bp_display_api.py
+    command: python /app/endpoints/display/bp_display_api.py
     ports:
       - "5000:5000"
     depends_on:
@@ -769,7 +770,7 @@ services:
     environment:
       <<: *api-env
       PART_HISTORY_API_PORT: ${PART_HISTORY_API_PORT:-5001}
-    command: python /app/endpoints/part_history_api.py
+    command: python /app/endpoints/display/part_history_api.py
     ports:
       - "5001:5001"
     depends_on:
@@ -790,7 +791,7 @@ services:
     environment:
       <<: *api-env
       MFT_MODIFY_API_PORT: ${MFT_MODIFY_API_PORT:-5004}
-    command: python /app/endpoints/mft_modify_api.py
+    command: python /app/endpoints/modify/mft_modify_api.py
     ports:
       - "5004:5004"
     depends_on:
@@ -813,7 +814,7 @@ services:
       BP_UPLOAD_API_PORT: ${BP_UPLOAD_API_PORT:-5005}
       AIRFLOW_AUTH_METHOD: jwt
       AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-change-me-in-production}
-    command: python /app/endpoints/bp_upload_api.py
+    command: python /app/endpoints/upload/bp_upload_api.py
     ports:
       - "5005:5005"
     depends_on:
@@ -838,7 +839,7 @@ services:
     environment:
       <<: *api-env
       BP_MODIFY_API_PORT: ${BP_MODIFY_API_PORT:-5007}
-    command: python /app/endpoints/bp_modify_api.py
+    command: python /app/endpoints/modify/bp_modify_api.py
     ports:
       - "5007:5007"
     depends_on:

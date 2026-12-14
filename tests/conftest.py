@@ -54,20 +54,20 @@ def pytest_configure(config):
         return False
 
     try:
-        import dags.tasks.connector as _connector
+        import dags.common.connector as _connector
         setattr(_connector, "connect_to_database", _no_db_connection)
         setattr(_connector, "check_connection", _no_db_check)
     except ImportError:
-        _stub = types.ModuleType("dags.tasks.connector")
+        _stub = types.ModuleType("dags.common.connector")
         setattr(_stub, "connect_to_database", _no_db_connection)
         setattr(_stub, "check_connection", _no_db_check)
-        sys.modules["dags.tasks.connector"] = _stub
+        sys.modules["dags.common.connector"] = _stub
 
     # Stub ClamAV singleton methods to safe defaults so imports of
     # endpoints/base_upload_api.py don't attempt a real clamd connection
     # on dev machines (and so is_available() is deterministic).
     # Individual tests that need virus-detection behavior re-patch via
-    # monkeypatch.setattr('endpoints.base_upload_api.clamav_scanner...').
+    # monkeypatch.setattr('endpoints.upload.base_upload_api.clamav_scanner...').
     try:
         import config.clamav_service as _clamav_module
         _scanner = getattr(_clamav_module, 'clamav_scanner', None)
@@ -299,14 +299,14 @@ def fake_session(fake_db_rows) -> FakeSession:
 @pytest.fixture
 def mapper(fake_session):
     """MFTObjectMapper instance backed by the fake session."""
-    from dags.tasks.mft_mapper import MFTObjectMapper
+    from dags.mft.mft_mapper import MFTObjectMapper
     return MFTObjectMapper(fake_session)
 
 
 @pytest.fixture
 def make_display_api(fake_session):
     """Factory: build a BaseDisplayAPI subclass wired to the fake session."""
-    from endpoints.mft_display_api import MFTDisplayAPI
+    from endpoints.display.mft_display_api import MFTDisplayAPI
 
     def _make(api_cls=MFTDisplayAPI):
         api = api_cls(engine=Mock())
@@ -329,7 +329,7 @@ def make_modify_service(fake_session):
     attribute patching is needed. Pass a subclass to test a specific
     modify API (e.g. make_modify_service(ManualChangeService)).
     """
-    from endpoints.base_modify_api import BaseModifyService
+    from endpoints.modify.base_modify_api import BaseModifyService
 
     def _make(service_cls=BaseModifyService):
         return service_cls(fake_session)

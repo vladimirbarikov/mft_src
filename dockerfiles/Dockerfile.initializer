@@ -32,4 +32,4 @@ RUN pip install --no-cache-dir --upgrade pip \
 # Project code is mounted via volumes in docker-compose (read-only).
 # Nothing is COPYed here, so the image stays small and rebuild-free.
 
-CMD ["python", "-m", "dags.tasks.initializer"]
+CMD ["python", "-m", "dags.common.initializer"]
