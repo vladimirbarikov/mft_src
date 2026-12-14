@@ -308,11 +308,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.3.0
+Version: 2.3.1
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-02
+Last Modified: 2026-12-14
 License: MIT
 Status: Production
 """
@@ -723,7 +723,7 @@ BP_JUNCTION_OPTIONAL: dict[str, list[str]] = {
 # description_ru, solution_ru (bp_dag sources are already translated;
 # *_ch variants are filled only by bp_interaction_api).
 BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
-    'breakpoint_data': [
+    'breakpoint_date_plan': [
         'bp_no',
         'status',
         'batch_plan',
