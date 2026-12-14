@@ -227,6 +227,26 @@ Legend:
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
 
+_2026-12-14_
+- ✅ **Global domain-based directory refactoring** (`dags/`, `endpoints/`, `tests/`) — 
+  the flat `dags/tasks/` directory was becoming a dumping ground for both BP and MFT 
+  pipelines. Reorganized the entire project structure to align with domain boundaries:
+    - `dags/` was split into `dags/bp/`, `dags/mft/`, and `dags/common/` (for utilities 
+      used by both, like `connector`, `extractor`, `serializer`, `transformer`, 
+      `enum_validator`, `change_classifier`).
+    - `endpoints/` was split into `endpoints/auth/`, `endpoints/display/`, 
+      `endpoints/modify/`, and `endpoints/upload/`.
+    - `tests/` was refactored to mirror the new source structure (`tests/dags/` and 
+      `tests/endpoints/`).
+  Implemented an `__all__` export in `endpoints/auth/auth.py` combined with 
+  `endpoints/auth/__init__.py` re-exports to prevent massive import churn (all 
+  `from endpoints.auth import ...` calls remained untouched). Added `pythonpath = .` 
+  to `pytest.ini` so deep tests can resolve project root imports without manual 
+  `sys.path` hacks. Updated `docker-compose.yml` command paths and 
+  `Dockerfile.initializer` CMD. Verified: 637/637 pytest passed, 7/7 API services 
+  healthy, and both pipelines successfully processed Excel uploads end-to-end 
+  (`mft_etl_pipeline` -> 8 parts, `bp_etl_pipeline` -> 4 breakpoints).
+
 _2026-12-12_
 - ✅ Rotated all `.env` secrets (groups A + C) — generated 1 Fernet
   (AIRFLOW_FERNET_KEY) + 10 × token_hex(32) for
