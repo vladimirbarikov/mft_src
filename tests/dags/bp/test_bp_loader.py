@@ -20,9 +20,13 @@ Mirrors bp_loader v1.5.0 language columns (database v2.3.0):
 
 Run:  pytest tests/test_bp_loader.py --no-cov -v
 
-Version: 1.2.0
+Version: 1.2.1
+Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
+Maintainer: PLD Engineering Center
 Created: 2026-11-26
-Last Modified: 2026-12-02
+Last Modified: 2026-12-14
+License: MIT
+Status: Development
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -784,8 +788,8 @@ class TestEnsureBreakpointWithData:
         assert values['description_ru'] == 'desc'
         assert values['solution_ru'] == 'sol'
         # '2026-09-02' must be parsed to a datetime
-        assert values['breakpoint_date'].year == 2026
-        assert values['breakpoint_date'].month == 9
+        assert values['breakpoint_date_plan'].year == 2026
+        assert values['breakpoint_date_plan'].month == 9
 
     def test_invalid_change_date_falls_back_to_now(self, monkeypatch):
         recorder = patch_helpers(
@@ -794,7 +798,7 @@ class TestEnsureBreakpointWithData:
         service = make_service()
         service.ensure_breakpoint_with_data('BP1', change_date='not-a-date')  # type: ignore
         values = recorder.bulk_calls[0]['values_list'][0]
-        assert values['breakpoint_date'].year >= 2026
+        assert values['breakpoint_date_plan'].year >= 2026
 
     def test_optional_fields_omitted_when_empty(self, monkeypatch):
         recorder = patch_helpers(
