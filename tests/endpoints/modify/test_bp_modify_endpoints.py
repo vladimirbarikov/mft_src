@@ -14,11 +14,11 @@ try/except in bp_modify_api.py, so ValidationError propagates to
 handle_api_response's generic `except Exception` -> HTTP 500 instead
 of 400. Same pattern as the mft_modify_api.py bug fixed earlier.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-11
-Last Modified: 2026-12-11
+Last Modified: 2026-12-14
 License: MIT
 Status: Development
 """
@@ -90,7 +90,9 @@ def _make_bp(**overrides):
     defaults = dict(
         breakpoint_id='BPT_1',
         breakpoint_number='BP001',
-        breakpoint_date=datetime(2026, 1, 15),
+        breakpoint_date_fact=None,
+        breakpoint_date_plan=None,
+        breakpoint_date_feedback=None,
         breakpoint_status='approved',
         batch_plan=None, batch_fact=None, batch_feedback=None,
         description_ru=None, description_ch=None,
