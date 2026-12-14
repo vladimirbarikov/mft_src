@@ -6,11 +6,11 @@ The Flask layer is covered separately in test_bp_modify_endpoints.py.
 No real PostgreSQL is touched: FakeSession serves canned rows and
 tracks write operations (add / execute / commit / close).
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-11
-Last Modified: 2026-12-11
+Last Modified: 2026-12-14
 License: MIT
 Status: Development
 """
@@ -71,7 +71,7 @@ def _make_bp(**overrides) -> BreakpointData:
     bp = BreakpointData()
     bp.breakpoint_id = 'BPT_1'
     bp.breakpoint_number = 'BP001'
-    bp.breakpoint_date = datetime(2026, 1, 15)
+    bp.breakpoint_date_plan = datetime(2026, 1, 15)
     bp.breakpoint_status = 'approved'
     bp.batch_plan = None
     bp.batch_fact = None
@@ -171,7 +171,7 @@ def test_modify_schema_validate_changes_accepts_null_clear():
 def test_modify_schema_validate_changes_rejects_bad_date():
     with pytest.raises(ValidationError, match='ISO 8601'):
         BreakpointModifySchema.validate_changes(
-            {'changes': {'breakpoint_date': 'not-a-date'}}
+            {'changes': {'breakpoint_date_plan': 'not-a-date'}}
         )
 
 
@@ -411,13 +411,13 @@ def test_apply_header_changes_null_clear():
 
 
 def test_apply_header_changes_date_string():
-    bp = _make_bp(breakpoint_date=datetime(2026, 1, 1))
+    bp = _make_bp(breakpoint_date_plan=datetime(2026, 1, 1))
     applied = BPModifyService.apply_header_changes(
-        bp, {'breakpoint_date': '2026-02-01T00:00:00'}
+        bp, {'breakpoint_date_plan': '2026-02-01T00:00:00'}
     )
-    assert bp.breakpoint_date == datetime(2026, 2, 1)
-    assert applied['breakpoint_date']['old'] == '2026-01-01T00:00:00'
-    assert applied['breakpoint_date']['new'] == '2026-02-01T00:00:00'
+    assert bp.breakpoint_date_plan == datetime(2026, 2, 1)
+    assert applied['breakpoint_date_plan']['old'] == '2026-01-01T00:00:00'
+    assert applied['breakpoint_date_plan']['new'] == '2026-02-01T00:00:00'
 
 
 # ========================================================================
