@@ -81,11 +81,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-VERSION: 1.2.1
+VERSION: 1.3.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-08
+Last Modified: 2026-12-14
 License: MIT
 Status: Production
 """
@@ -119,7 +119,7 @@ logger = get_logger(__name__)
 # NOTE: transmission is a separate dimension (transmission_data, M:N via
 #       configuration_to_transmission), not a column on configuration_data.
 # NOTE: ptm.deactivated_at is a Python @property; the actual timestamp comes
-#       from breakpoint_data.breakpoint_date via deactivated_by_breakpoint_id.
+#       from breakpoint_data: COALESCE(breakpoint_date_fact, breakpoint_date_plan) via deactivated_by_breakpoint_id.
 VIEW_ACTIVE_PARTS_FULL_SQL = """
 CREATE OR REPLACE VIEW v_active_parts_full AS
 SELECT
@@ -180,7 +180,7 @@ SELECT
     m.model_code,
     m.model_name,
     ptm.is_active,
-    bd_deactivation.breakpoint_date AS deactivated_at,
+    COALESCE(bd_deactivation.breakpoint_date_fact, bd_deactivation.breakpoint_date_plan) AS deactivated_at,
     ptm.part_per_vehicle,
     ptm.deactivated_by_breakpoint_id AS model_deactivated_by_breakpoint_id,
     c.configuration_id,
@@ -189,7 +189,7 @@ SELECT
     -- Breakpoint classification (latest)
     bd.breakpoint_id AS latest_breakpoint_id,
     bd.breakpoint_number AS latest_breakpoint_number,
-    bd.breakpoint_date AS latest_breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) AS latest_breakpoint_date,
     bd.change_domain AS latest_change_domain,
     bd.change_nature AS latest_change_nature,
     bd.breakpoint_status AS latest_breakpoint_status
@@ -231,7 +231,7 @@ WHERE ptm.is_active = true;
 
 # View 2: Part History with change tracking
 # NOTE: transmission is not a column on configuration_data (separate dimension).
-# NOTE: ptm.deactivated_at is a Python @property; use breakpoint_date.
+# NOTE: ptm.deactivated_at is a Python @property; use COALESCE(breakpoint_date_fact, breakpoint_date_plan).
 VIEW_PART_HISTORY_SQL = """
 CREATE OR REPLACE VIEW v_part_history AS
 SELECT
@@ -256,13 +256,13 @@ SELECT
     m.model_code,
     m.model_name,
     ptm.is_active,
-    bd_deactivation.breakpoint_date AS deactivated_at,
+    COALESCE(bd_deactivation.breakpoint_date_fact, bd_deactivation.breakpoint_date_plan) AS deactivated_at,
     ptm.part_per_vehicle,
     c.configuration,
 
     ptb.breakpoint_id,
     bd.breakpoint_number,
-    bd.breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) AS breakpoint_date,
     bd.breakpoint_status,
     COALESCE(bd.description_ru, bd.description_ch) AS description,
     COALESCE(bd.solution_ru, bd.solution_ch) AS solution,
@@ -315,7 +315,7 @@ CREATE OR REPLACE VIEW v_breakpoint_summary AS
 SELECT
     bd.breakpoint_id,
     bd.breakpoint_number,
-    bd.breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) AS breakpoint_date,
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
@@ -349,14 +349,14 @@ LEFT JOIN model_data m ON ptb.model_id = m.model_id
 GROUP BY
     bd.breakpoint_id,
     bd.breakpoint_number,
-    bd.breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan),
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
     description,
     bd.created_at
 
-ORDER BY bd.breakpoint_date DESC;
+ORDER BY COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) DESC;
 """
 
 
@@ -375,7 +375,7 @@ SELECT
 
     -- Latest status
     ptm.is_active AS current_is_active,
-    bd_deactivation.breakpoint_date AS current_deactivated_at,
+    COALESCE(bd_deactivation.breakpoint_date_fact, bd_deactivation.breakpoint_date_plan) AS current_deactivated_at,
     ptm.model_id,
     m.model_code,
 
@@ -385,7 +385,7 @@ SELECT
     COUNT(DISTINCT CASE WHEN bd.breakpoint_number LIKE 'BP%' THEN ptb.breakpoint_id END) AS automatic_changes,
 
     -- Latest change
-    MAX(bd.breakpoint_date) AS latest_change_date,
+    MAX(COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan)) AS latest_change_date,
     MAX(bd.breakpoint_number) AS latest_breakpoint_number,
 
     -- Domain summary
@@ -418,7 +418,7 @@ GROUP BY
     part_name,
     p.created_at,
     ptm.is_active,
-    bd_deactivation.breakpoint_date,
+    COALESCE(bd_deactivation.breakpoint_date_fact, bd_deactivation.breakpoint_date_plan),
     ptm.model_id,
     m.model_code
 
@@ -432,7 +432,7 @@ CREATE OR REPLACE VIEW v_breakpoint_details AS
 SELECT
     bd.breakpoint_id,
     bd.breakpoint_number,
-    bd.breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) AS breakpoint_date,
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
@@ -466,7 +466,7 @@ LEFT JOIN model_data m ON ptb.model_id = m.model_id
 GROUP BY
     bd.breakpoint_id,
     bd.breakpoint_number,
-    bd.breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan),
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
@@ -476,7 +476,7 @@ GROUP BY
     bd.batch_fact,
     bd.created_at
 
-ORDER BY bd.breakpoint_date DESC;
+ORDER BY COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) DESC;
 """
 
 
@@ -485,12 +485,12 @@ VIEW_PARTS_BY_BREAKPOINT_SQL = """
 CREATE OR REPLACE VIEW v_parts_by_breakpoint AS
 SELECT
     ROW_NUMBER() OVER (
-        ORDER BY bd.breakpoint_date DESC, bd.breakpoint_number,
+        ORDER BY COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) DESC, bd.breakpoint_number,
                  ptb.new_part_id, ptb.old_part_id, ptb.model_id
     ) AS row_id,
     bd.breakpoint_id,
     bd.breakpoint_number,
-    bd.breakpoint_date,
+    COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) AS breakpoint_date,
     bd.breakpoint_status,
     bd.change_domain,
     bd.change_nature,
@@ -532,7 +532,7 @@ LEFT JOIN supplier_data old_s ON old_p.supplier_id = old_s.supplier_id
 LEFT JOIN part_data new_p ON ptb.new_part_id = new_p.part_id
 LEFT JOIN supplier_data new_s ON new_p.supplier_id = new_s.supplier_id
 
-ORDER BY bd.breakpoint_date DESC, bd.breakpoint_number;
+ORDER BY COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan) DESC, bd.breakpoint_number;
 """
 
 
@@ -541,11 +541,11 @@ VIEW_BREAKPOINT_CHANGES_SUMMARY_SQL = """
 CREATE OR REPLACE VIEW v_breakpoint_changes_summary AS
 SELECT
     ROW_NUMBER() OVER (
-        ORDER BY DATE_TRUNC('month', bd.breakpoint_date) DESC,
+        ORDER BY DATE_TRUNC('month', COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan)) DESC,
                  bd.change_domain, bd.change_nature,
                  CASE WHEN bd.breakpoint_number LIKE 'MAN%' THEN 'manual' ELSE 'automatic' END
     ) AS row_id,
-    DATE_TRUNC('month', bd.breakpoint_date) AS month,
+    DATE_TRUNC('month', COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan)) AS month,
     bd.change_domain,
     bd.change_nature,
     CASE
@@ -560,7 +560,7 @@ FROM breakpoint_data bd
 LEFT JOIN part_to_breakpoint ptb ON bd.breakpoint_id = ptb.breakpoint_id
 
 GROUP BY
-    DATE_TRUNC('month', bd.breakpoint_date),
+    DATE_TRUNC('month', COALESCE(bd.breakpoint_date_fact, bd.breakpoint_date_plan)),
     bd.change_domain,
     bd.change_nature,
     CASE WHEN bd.breakpoint_number LIKE 'MAN%' THEN 'manual' ELSE 'automatic' END
