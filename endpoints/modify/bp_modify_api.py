@@ -35,8 +35,9 @@ KEY FEATURES:
 
     3. Correction of Breakpoint Header (phase 1 scope):
         - Editable fields: description_ru, solution_ru, comments,
-          batch_plan, batch_fact, batch_feedback, breakpoint_date,
-          change_domain, change_nature
+          batch_plan, batch_fact, batch_feedback, breakpoint_date_plan,
+          breakpoint_date_fact, breakpoint_date_feedback, change_domain,
+          change_nature
         - Never editable here: breakpoint_number, breakpoint_status,
           technical ids (status changes only via /status endpoint)
         - NULL value clears a nullable column
@@ -122,11 +123,11 @@ DEPENDENCIES:
     pyjwt 2.8.0+         - JWT authentication
     SQLAlchemy 1.4.54+   - Database ORM
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-12-04
-Last Modified: 2026-12-04
+Last Modified: 2026-12-14
 License: MIT
 Status: Development
 """
@@ -290,7 +291,9 @@ class BreakpointModifySchema(Schema):
         'batch_plan': {'type': str, 'max_length': 100},
         'batch_fact': {'type': str, 'max_length': 100},
         'batch_feedback': {'type': str, 'max_length': 100},
-        'breakpoint_date': {'type': str, 'format': 'datetime'},
+        'breakpoint_date_plan': {'type': str, 'format': 'datetime'},
+        'breakpoint_date_fact': {'type': str, 'format': 'datetime'},
+        'breakpoint_date_feedback': {'type': str, 'format': 'datetime'},
         'change_domain': {'type': str, 'max_length': 50},
         'change_nature': {'type': str, 'max_length': 50},
     }
@@ -449,14 +452,14 @@ class BPModifyService(BaseModifyService):
                     ).ilike(f"%{value}%")
                 )
             elif key == 'change_date':
+                effective_date = func.coalesce(
+                    BreakpointData.breakpoint_date_fact,
+                    BreakpointData.breakpoint_date_plan
+                )
                 if flt['op'] == 'min':
-                    query = query.where(
-                        BreakpointData.breakpoint_date >= value
-                    )
+                    query = query.where(effective_date >= value)
                 elif flt['op'] == 'max':
-                    query = query.where(
-                        BreakpointData.breakpoint_date <= value
-                    )
+                    query = query.where(effective_date <= value)
             else:
                 column = getattr(BreakpointData, key)
                 query = query.where(column.ilike(f"%{value}%"))
@@ -640,7 +643,8 @@ class BPModifyService(BaseModifyService):
             'new_part_available_date': None,
             'batch_fact': bp.batch_fact,
             'change_date': (
-                bp.breakpoint_date.isoformat() if bp.breakpoint_date else None
+                (bp.breakpoint_date_fact or bp.breakpoint_date_plan).isoformat()
+                if (bp.breakpoint_date_fact or bp.breakpoint_date_plan) else None
             ),
             'batch_feedback': bp.batch_feedback,
             'bom_product_code': (
@@ -773,7 +777,7 @@ class BPModifyService(BaseModifyService):
         for field, new_value in changes.items():
             old_value = getattr(bp, field)
 
-            if field == 'breakpoint_date' and isinstance(new_value, str):
+            if field in ('breakpoint_date_plan', 'breakpoint_date_fact', 'breakpoint_date_feedback') and isinstance(new_value, str):
                 new_value = datetime.fromisoformat(new_value)
 
             if old_value is None and new_value is None:
@@ -1339,8 +1343,8 @@ def change_breakpoint_status(breakpoint_number):
 
         apply_summary = service.apply_breakpoint_changes(bp)
 
-        if bp.breakpoint_date is None:
-            bp.breakpoint_date = datetime.now(MOSCOW_TZ)
+        if bp.breakpoint_date_fact is None:
+            bp.breakpoint_date_fact = datetime.now(MOSCOW_TZ)
         bp.breakpoint_status = 'closed'
         service.apply_audit_fields(bp, is_update=True)
         session.commit()
