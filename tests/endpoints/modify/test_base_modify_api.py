@@ -5,11 +5,11 @@ Covers virtual-breakpoint creation (MANYYNNNNN) and audit-field
 population. No real PostgreSQL is touched: the FakeSession fixture
 from conftest.py serves the canned COUNT(*) scalar.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-09
-Last Modified: 2026-12-09
+Last Modified: 2026-12-14
 License: MIT
 Status: Development
 """
@@ -62,7 +62,7 @@ def test_create_virtual_breakpoint_generates_man_prefix(modify_service, fake_ses
     assert bp.change_nature == "business"
     assert bp.description_ru == "Test change"
     assert bp.solution_ru == "Manual change by user@example.com"
-    assert isinstance(bp.breakpoint_date, datetime)
+    assert isinstance(bp.breakpoint_date_fact, datetime)
     # created_by/updated_by stay None outside a request context (see below)
     assert bp.created_by_user_id is None
     assert bp.updated_by_user_id is None
