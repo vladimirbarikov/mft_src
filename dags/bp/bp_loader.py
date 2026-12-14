@@ -60,7 +60,7 @@ Action Type Logic:
     DELETE (new_part_id NULL, old_part_id NOT NULL):
         - Find existing part
         - Deactivate PartToModel (is_active = False) for specific model only
-        - Set deactivated_by_breakpoint_id (deactivation date is derived from breakpoint_data.breakpoint_date)
+        - Set deactivated_by_breakpoint_id (deactivation date is derived from COALESCE(breakpoint_date_fact, breakpoint_date_plan))
         - Create part_to_breakpoint (new_part_id = NULL, old_part_id)
         - Relationships remain unchanged
 
@@ -169,10 +169,10 @@ Logging:
     - ERROR level: Failed breakpoints with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.5.1
+Version: 1.5.2
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-08-11
-Last Modified: 2026-12-02
+Last Modified: 2026-12-14
 License: MIT
 Status: Development
 """
@@ -1098,7 +1098,7 @@ class EntityService:
             values: Dict[str, Any] = {
                 'breakpoint_number': breakpoint_number,
                 'breakpoint_status': status,
-                'breakpoint_date': change_date,
+                'breakpoint_date_plan': change_date,
             }
 
             # Excel data (description_ru and solution_ru)
@@ -1449,7 +1449,7 @@ class EntityService:
 
         Sets part_data.deactivated_by_breakpoint_id when the part (version)
         has no active PartToModel links left. The deactivation date is
-        derived from breakpoint_data.breakpoint_date.
+        derived from COALESCE(breakpoint_date_fact, breakpoint_date_plan).
 
         Args:
             part_id: Part ID
