@@ -308,11 +308,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.3.1
+Version: 2.4.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-14
+Last Modified: 2026-12-15
 License: MIT
 Status: Production
 """
@@ -830,6 +830,49 @@ BP_REQUIRED_FIELDS_BY_ACTION: dict[str, list[str]] = {
         'configuration',
     ],
 }
+
+
+# ============================================================================
+# BP INTERACTION (G-BOM + packing list) — endpoints/interaction/gbom_parser.py
+# ============================================================================
+
+# G-BOM header (row 1) -> draft key. Columns not listed here are ignored
+# by design (Part Name(ENG), Supplier ID, Process route Code/Name, ...).
+GBOM_COLUMN_MAPPING = {
+    'Part No.': 'part_number',
+    'Part Name(CHN)': 'part_name_ch',
+    'Update Type': 'update_type',
+    'BOM Product': 'bom_product_code',
+    'Quantity': 'part_per_vehicle',
+    'Supplier Name': 'supplier_names_raw',
+    'Change Order No.': 'change_order_no',
+    'MCO No.': 'mco_no',
+    'Change Description': 'description_ch',
+    'Solution': 'solution_raw',
+    'Production Part Disposal': 'production_part_disposal',
+    'Interchangeable': 'interchangeable',
+    'In Stock': 'batch_plan',
+    'Color Code': 'color_code',
+    'Color Name': 'color_name',
+    'Workcenter No.': 'line_code',
+    'Workcenter Name': 'workcenter_name_raw',
+    'New Part Available Date': 'new_part_available_date',
+}
+
+# Packing list: (Chinese header row 1, English header row 2, key, level).
+# level='pallet' columns are vertically merged -> forward-filled per section.
+PACKING_LIST_COLUMNS = (
+    ('零部件号码', 'Part No.', 'part_number', 'row'),
+    ('单个零部件净重', 'Unit net weight', 'unit_net_weight_kg', 'row'),
+    ('包装单元尺寸', 'Pallet Size', 'pallet_size', 'pallet'),
+    ('包装单元毛重', 'pallet G/W', 'pallet_gross_weight_kg', 'pallet'),
+    ('纸箱尺寸', 'Box Size', 'box_size', 'row'),
+    ('纸箱装入数量', "Parts Q'ty-Box", 'parts_per_box', 'row'),
+    ('纸箱数量', "Box Q'ty", 'boxes_per_pallet', 'row'),
+    ('批次号', 'Batch NO.', 'batch_no', 'pallet'),
+)
+PACKING_LIST_SHEET_NAME = '分箱'
+
 
 # ============================================================================
 # CHANGE CLASSIFICATION CONSTANTS
