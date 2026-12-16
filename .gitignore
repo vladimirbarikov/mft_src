@@ -32,8 +32,7 @@ Thumbs.db
 *.lock
 
 # Ignoring testing excel files
-/mft_test.xlsx
-/bp_test.xlsx
+*.xlsx
 
 # Ignoring the dependencies of the local virtual environment
 .mft_db_env/
