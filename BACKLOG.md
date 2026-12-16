@@ -156,6 +156,10 @@ Legend:
 
 ### Code style & cleanup
 
+- [ ] **Unify dimension parsing between transformer and gbom_parser** (`dags/tasks/transformer.py`, `endpoints/interaction/gbom_parser.py`, 2026-12-15) — two dimension parsers
+  exist: Polars parse_dimensions ('550X380X230' -> 3 Int64 cols) and scalar _parse_dimensions ('550×365×260' -> tuple).
+  Consider sharing one regex/spec when a common utils module appears.
+
 - [ ] **Extract `tests/_helpers/rows.py`** (`tests/`, 2026-12-09) — row
   factories (`_active_part_row`, `_history_row`, `_summary_row`, `_bp_details_row`,
   `_make_bp`, `_make_ptb`, etc.) are duplicated between `test_X_api.py`
