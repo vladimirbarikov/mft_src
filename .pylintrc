@@ -12,36 +12,33 @@ init-hook = "import sys; sys.path.insert(0, '.')"
 # attribute access) is still flagged because those checks are NOT in
 # this list.
 #
-#   redefined-outer-name       - fixtures shadow function parameters
-#   missing-function-docstring - test names are self-documenting
-#   missing-class-docstring    - Test* class names are self-documenting
-#   protected-access           - white-box tests of service internals
-#   import-outside-toplevel    - lazy imports required for stubbing
-#   too-few-public-methods     - test classes with a single method
-#   too-many-public-methods    - test classes grouping many tests
-#   too-many-instance-attributes - fake sessions / models
-#   too-many-arguments         - fake constructors
-#   too-many-positional-arguments - same
-#   super-init-not-called      - fakes that deliberately skip super()
-#   unused-argument            - lambda / mock signatures
-#   use-dict-literal           - dict(kw=...) sometimes clearer
-#   use-implicit-booleaness-not-comparison - explicit is fine
-#   duplicate-code             - row factories shared across test files
-#                                (candidate for a future tests/_helpers.py
-#                                 refactor, tracked separately)
+#   protected-access               - white-box tests of service internals
+#   redefined-outer-name           - fixtures shadow function parameters
+#   import-outside-toplevel        - lazy imports required for stubbing
+#   missing-function-docstring     - test names are self-documenting
+#   missing-class-docstring        - test* class names are self-documenting
+#   too-few-public-methods         - test classes with a single method
+#   too-many-public-methods        - test classes grouping many tests
+#   too-many-instance-attributes   - fake sessions / models
+#   too-many-arguments             - fake constructors
+#   too-many-positional-arguments  - same
+#   duplicate-code                 - row factories shared across test files
+#                                    (candidate for a future tests/_helpers.py
+#                                    refactor, tracked separately)
+
 disable =
-    duplicate-code,
+    protected-access,
+    redefined-outer-name,
     import-outside-toplevel,
     missing-function-docstring,
     missing-class-docstring,
-    protected-access,
-    redefined-outer-name,
-    super-init-not-called,
     too-few-public-methods,
-    too-many-arguments,
-    too-many-instance-attributes,
-    too-many-positional-arguments,
     too-many-public-methods,
-    unused-argument,
-    use-dict-literal,
-    use-implicit-booleaness-not-comparison
+    too-many-instance-attributes,
+    too-many-arguments,
+    too-many-positional-arguments,
+    duplicate-code
+
+[FORMAT]
+# Test modules legitimately exceed the default 1000 lines
+max-module-lines = 2000
