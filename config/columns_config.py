@@ -723,7 +723,7 @@ BP_JUNCTION_OPTIONAL: dict[str, list[str]] = {
 # description_ru, solution_ru (bp_dag sources are already translated;
 # *_ch variants are filled only by bp_interaction_api).
 BP_TABLE_REQUIREMENTS: dict[str, list[str]] = {
-    'breakpoint_date_plan': [
+    'breakpoint_data': [
         'bp_no',
         'status',
         'batch_plan',
