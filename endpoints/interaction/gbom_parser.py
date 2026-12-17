@@ -4,7 +4,12 @@ Two upload sources are parsed into stateless draft structures (no DB access):
 
 1. G-BOM file ``BPxxxxxxxxx.xlsx`` — single-sheet BOM change export with a
    one-row header (76 columns). Every data row becomes one draft leg
-   (``ADD`` or ``DELETE``) of the breakpoint.
+   (``ADD`` or ``DELETE``) of the breakpoint. The leg side follows the
+   legacy find_pairs rule: the ``Change`` column wins over
+   ``Update Type`` — 'Before Change' marks the old side (DELETE leg) and
+   'After Change' the new side (ADD leg) of a replacement/attribute-update
+   pair; ``Update Type`` is only a fallback when ``Change`` is empty
+   ('Add'/'Delete').
 2. Packing list ``Упаковочный лист партия <batch>.xlsx`` — sheet ``分箱``
    with a two-row header (Chinese in row 1, English in row 2), split into
    container sections separated by ``CASE`` subtotal rows and repeated
@@ -14,14 +19,19 @@ Two upload sources are parsed into stateless draft structures (no DB access):
 The module is intentionally pure: it never touches the database, Flask or
 the project ORM, so it is independently unit-testable on raw files.
 
-Version: 1.0.0
-Last Modified: 2026-12-15
+Version: 1.1.0
+Maintainer: PLD Engineering Center
+Created: 2026-02-16
+Last Modified: 2026-12-17
+License: MIT
+Status: Production
 """
 
 import io
 import logging
 import re
 import warnings
+from datetime import datetime
 from typing import Any
 
 import openpyxl
@@ -57,6 +67,8 @@ _WORKCENTER_PARENS_RE = re.compile(
 _SUPPLIER_SPLIT_RE = re.compile(r'[,，;；]')
 
 _UPDATE_TYPE_MAP = {'add': 'ADD', 'delete': 'DELETE'}
+_CHANGE_BEFORE = 'before change'
+_CHANGE_AFTER = 'after change'
 
 _PACKING_HEADER_VALUES = {
     '零部件号码', 'Part No.',
@@ -158,21 +170,42 @@ def _resolve_gbom_header(header_row: tuple) -> dict[int, str]:
     return col_map
 
 
+def _classify_leg_side(change_raw: str | None,
+                       update_type_raw: str | None) -> str | None:
+    """Resolve the leg side of a G-BOM row; None when unclassifiable.
+
+    Legacy find_pairs rule: the Change column wins over Update Type —
+    'Before Change' is always the old side (DELETE leg) and
+    'After Change' the new side (ADD leg), whatever Update Type says
+    (Add/Update/Replace markers inside a pair are ignored). Update Type
+    is only a fallback when Change is empty ('Add'/'Delete'); 'Update' or
+    'Replace' without a Change marker cannot be classified.
+    """
+    change = (change_raw or '').lower()
+    if change == _CHANGE_BEFORE:
+        return 'DELETE'
+    if change == _CHANGE_AFTER:
+        return 'ADD'
+    return _UPDATE_TYPE_MAP.get((update_type_raw or '').lower())
+
+
 def _build_leg(raw: dict[str, Any], row_number: int,
                warnings: list[str]) -> dict[str, Any] | None:
     """Build one draft leg from a G-BOM data row; None when skipped."""
     part_number = _clean(raw.get('part_number'))
     update_type_raw = _clean(raw.get('update_type'))
-    if part_number is None and update_type_raw is None:
+    change_raw = _clean(raw.get('change_marker'))
+    if (part_number is None and update_type_raw is None
+            and change_raw is None):
         return None  # trailing blank row
     if part_number is None:
         warnings.append(f'Row {row_number}: skipped, Part No. is empty')
         return None
-    leg_type = _UPDATE_TYPE_MAP.get((update_type_raw or '').lower())
+    leg_type = _classify_leg_side(change_raw, update_type_raw)
     if leg_type is None:
         warnings.append(
-            f"Row {row_number}: skipped, unknown Update Type "
-            f"{update_type_raw!r} (expected Add/Delete)"
+            f'Row {row_number}: skipped, cannot determine the leg side '
+            f'(Change={change_raw!r}, Update Type={update_type_raw!r})'
         )
         return None
 
@@ -190,9 +223,10 @@ def _build_leg(raw: dict[str, Any], row_number: int,
     comment_parts = [
         _clean(raw.get('change_order_no')), _clean(raw.get('mco_no'))
     ]
-    available_date = _clean(raw.get('new_part_available_date'))
-    if hasattr(raw.get('new_part_available_date'), 'date'):
-        available_date = raw['new_part_available_date'].date().isoformat()
+    available_raw = raw.get('new_part_available_date')
+    available_date = _clean(available_raw)
+    if isinstance(available_raw, datetime):
+        available_date = available_raw.date().isoformat()
 
     return {
         'leg_type': leg_type,
@@ -226,9 +260,43 @@ def _build_leg(raw: dict[str, Any], row_number: int,
     }
 
 
+def _collect_gbom_legs(
+    rows: Any,
+    col_map: dict[int, str],
+) -> tuple[list[dict[str, Any]], list[str], int, int]:
+    """Walk G-BOM data rows and build the legs plus Change balance counts.
+
+    Returns ``(legs, warnings, before_rows, after_rows)`` where the two
+    counters only track rows that produced a leg (skipped rows do not
+    distort the Before/After balance check).
+    """
+    legs: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    before_rows = 0
+    after_rows = 0
+    for row_number, row in enumerate(rows, start=2):
+        raw = {
+            key: row[idx] for idx, key in col_map.items() if idx < len(row)
+        }
+        change = (_clean(raw.get('change_marker')) or '').lower()
+        leg = _build_leg(raw, row_number, warnings)
+        if leg is not None:
+            legs.append(leg)
+            if change == _CHANGE_BEFORE:
+                before_rows += 1
+            elif change == _CHANGE_AFTER:
+                after_rows += 1
+    return legs, warnings, before_rows, after_rows
+
+
 def parse_gbom(file_content: bytes, filename: str) -> dict[str, Any]:
     """
     Parse a G-BOM file into a breakpoint draft with ADD/DELETE legs.
+
+    Leg sides follow the Change column (see the module docstring); a draft
+    with unbalanced Before/After Change counts still parses but gets a
+    draft-level warning (a Before row without its After counterpart means
+    a broken replacement/update pair in the source file).
 
     Args:
         file_content: raw bytes of ``BPxxxxxxxxx.xlsx``.
@@ -256,18 +324,17 @@ def parse_gbom(file_content: bytes, filename: str) -> dict[str, Any]:
         raise ParserError('G-BOM file is empty')
     col_map = _resolve_gbom_header(header)
 
-    legs: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    for row_number, row in enumerate(rows, start=2):
-        raw = {
-            key: row[idx] for idx, key in col_map.items() if idx < len(row)
-        }
-        leg = _build_leg(raw, row_number, warnings)
-        if leg is not None:
-            legs.append(leg)
+    legs, warnings, before_rows, after_rows = _collect_gbom_legs(
+        rows, col_map
+    )
     workbook.close()
     if not legs:
         raise ParserError('G-BOM file contains no usable data rows')
+    if before_rows != after_rows:
+        warnings.append(
+            f'Before/After Change rows are unbalanced: {before_rows} '
+            f'Before vs {after_rows} After — check for a broken pair'
+        )
     return {
         'breakpoint_number': bp_match.group(1).upper(),
         'legs': legs,
