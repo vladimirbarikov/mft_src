@@ -9,13 +9,15 @@ transformed breakpoint data into a PostgreSQL database. It handles both core ent
 tables (breakpoint_data) and junction tables (part_to_breakpoint) with comprehensive
 error handling, versioning, soft deactivation, and transaction management.
 
-The loader implements a two-phase loading strategy with per-breakpoint transactions:
-    1. Core entity tables are loaded first (breakpoint_data) with ON CONFLICT handling
-    2. Part changes are processed with business logic for each action type:
-        - ADD: Create new part and activate for model
-        - DELETE: Soft deactivate part for model
-        - UPDATE: Create new version with updated attributes
-        - REPLACE: Deactivate old part + activate new part (two records)
+The loader implements status-aware loading with per-breakpoint transactions:
+    1. Core entity data is loaded into breakpoint_data with ON CONFLICT handling
+    2. Part changes and part_to_breakpoint history records are prepared for
+       each action type: ADD, DELETE, UPDATE and REPLACE
+    3. Closed breakpoints apply changes immediately
+    4. Approved and published breakpoints stage new PartToModel links with
+       is_active=False and leave existing active links unchanged
+    5. Approved/published changes are applied later by bp_modify_api during
+       the published -> closed transition
 
 Key Features:
     - Per-breakpoint transaction isolation (one transaction per breakpoint)
@@ -51,34 +53,26 @@ Loading Architecture:
 
 Action Type Logic:
     ADD (new_part_id NOT NULL, old_part_id NULL):
-        - Create new part version (version = 1)
-        - Create all required entities (supplier, workshop, line, box, pallet)
-        - Create all relationships (PartToModel, PartToBox, BoxToPallet, PartToLine, PartToBreakpoint)
-        - Activate PartToModel (is_active = True)
-        - Check for duplicates before creating any entity
+        - Create or retrieve the part and create its required relationships
+        - Create PartToModel with is_active=True only for a Closed breakpoint
+        - For Approved/Published, stage PartToModel with is_active=False
 
     DELETE (new_part_id NULL, old_part_id NOT NULL):
-        - Find existing part
-        - Deactivate PartToModel (is_active = False) for specific model only
-        - Set deactivated_by_breakpoint_id (deactivation date is derived from COALESCE(breakpoint_date_fact, breakpoint_date_plan))
-        - Create part_to_breakpoint (new_part_id = NULL, old_part_id)
-        - Relationships remain unchanged
+        - Create the part_to_breakpoint DELETE history record
+        - Deactivate the current PartToModel link only for a Closed breakpoint
+        - For Approved/Published, leave the current link active
 
     UPDATE (new_part_id = old_part_id, same part_number):
-        - Create new version of part (copy attributes, version + 1)
-        - Create all required entities for new version (supplier, workshop, line, box, pallet)
-        - Create all relationships for new version (PartToModel, PartToBox, BoxToPallet, PartToLine)
-        - Activate new PartToModel (is_active = True)
-        - Deactivate old PartToModel (is_active = False) for specific model only
-        - Create part_to_breakpoint (new_part_id, old_part_id)
-        - Check for duplicates before creating any entity
+        - Create a new part version and its required relationships
+        - For Closed, activate the new version and deactivate the old version
+        - For Approved/Published, stage the new link as inactive and leave
+          the old version active
 
-    REPLACE (new_part_id NOT NULL, old_part_id NOT NULL, different part_number):
-        - DELETE old part (deactivate PartToModel for specific model only)
-        - ADD new part (create/activate PartToModel with all relationships)
-        - Create TWO part_to_breakpoint records:
-            * (new_part_id = NULL, old_part_id = old_part_id) - DELETE
-            * (new_part_id = new_part_id, old_part_id = NULL) - ADD
+    REPLACE (new_part_id NOT NULL, old_part_id NOT NULL, different numbers):
+        - Create separate DELETE and ADD part_to_breakpoint records
+        - Apply old/new activation switching immediately only for Closed
+        - For Approved/Published, stage the new link without changing the
+          currently active old part
 
 Entity Creation:
     - Supplier: Created if not exists (by supplier_name_en / supplier_name_ch, database v2.3.0)
@@ -169,10 +163,10 @@ Logging:
     - ERROR level: Failed breakpoints with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.5.2
+Version: 1.6.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-08-11
-Last Modified: 2026-12-14
+Last Modified: 2026-12-17
 License: MIT
 Status: Development
 """
@@ -1342,23 +1336,29 @@ class EntityService:
     # JUNCTION TABLE METHODS (WRITE operations)
     # ========================================================================
 
-    def activate_part_for_model(
+    def set_part_model_state(
         self,
         part_id: str,
         model_id: str,
         configuration_id: str,
         part_per_vehicle: Optional[int],
         breakpoint_id: str,
+        is_active: bool,
     ) -> bool:
         """
-        Activate part for model (PartToModel).
+        Create a PartToModel link with the requested activity state.
+
+        Closed breakpoints create active links immediately. Approved and
+        published breakpoints stage inactive links until bp_modify_api
+        closes the breakpoint.
 
         Args:
             part_id: Part ID
             model_id: Model ID
             configuration_id: Configuration ID
             part_per_vehicle: Quantity per vehicle
-            breakpoint_id: Breakpoint ID that triggered activation (for logging)
+            breakpoint_id: Breakpoint ID used for logging
+            is_active: Whether the link must be active immediately
 
         Returns:
             True if successful, False otherwise
@@ -1368,14 +1368,15 @@ class EntityService:
                 'part_id': part_id,
                 'model_id': model_id,
                 'configuration_id': configuration_id,
-                'is_active': True,
+                'is_active': is_active,
             }
             if part_per_vehicle is not None:
                 values['part_per_vehicle'] = part_per_vehicle
 
             logger.debug(
-                "Activating part %s for model %s due to breakpoint %s",
-                part_id, model_id, breakpoint_id
+                "Setting PartToModel is_active=%s for part %s, model %s, "
+                "breakpoint %s",
+                is_active, part_id, model_id, breakpoint_id
             )
 
             return _insert_without_returning(
@@ -1879,12 +1880,13 @@ def _process_add_action(
     service: EntityService,
     breakpoint_id: str,
     model_id: str,
+    apply_changes: bool = False,
 ) -> bool:
     """
-    Process ADD action.
-    
-    ADD: part_no_before NULL, part_no_after NOT NULL.
-    Creates a new part with all relationships.
+    Process an ADD action according to the breakpoint status.
+
+    Creates the part and its relationships. PartToModel is active only for
+    a closed breakpoint; otherwise it is staged with is_active=False.
     """
     part_number_after = _get_record_value(record, 'part_no_after')
     part_name_after = _get_record_value(record, 'part_name_after')
@@ -1926,11 +1928,16 @@ def _process_add_action(
             logger.error("Failed to create relations for part %s", part_id)
             return False
 
-        # Activate part for model
-        if not service.activate_part_for_model(
-            part_id, model_id, configuration_id, part_per_vehicle, breakpoint_id
+        # Closed BP applies immediately; other statuses stage an inactive link.
+        if not service.set_part_model_state(
+            part_id,
+            model_id,
+            configuration_id,
+            part_per_vehicle,
+            breakpoint_id,
+            is_active=apply_changes,
         ):
-            logger.error("Failed to activate part %s for model", part_id)
+            logger.error("Failed to create PartToModel for part %s", part_id)
             return False
 
         # Resolve line_id again (cached, cheap) for part_to_breakpoint payload
@@ -1987,12 +1994,13 @@ def _process_delete_action(
     service: EntityService,
     breakpoint_id: str,
     model_id: str,
+    apply_changes: bool = False,
 ) -> bool:
     """
-    Process DELETE action.
-    
-    DELETE: part_no_before NOT NULL, part_no_after NULL.
-    Part is deactivated for the specified model. Relationships remain unchanged.
+    Process a DELETE action according to the breakpoint status.
+
+    Always creates the part_to_breakpoint history record. The current
+    PartToModel link is deactivated only for a closed breakpoint.
     """
     part_number_before = _get_record_value(record, 'part_no_before')
     configuration = _get_record_value(record, 'configuration')
@@ -2016,13 +2024,20 @@ def _process_delete_action(
         if supplier_name_before:
             supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before, lang='en')
 
-        # Deactivate part for model (only for specified model)
-        if not service.deactivate_part_for_model(part_id, model_id, breakpoint_id):
-            logger.warning("Failed to deactivate part %s for model (may already be inactive)",
-                         part_id)
+        if apply_changes:
+            # Only a closed breakpoint may deactivate current production data.
+            if not service.deactivate_part_for_model(
+                part_id, model_id, breakpoint_id
+            ):
+                logger.warning(
+                    "Failed to deactivate part %s for model "
+                    "(may already be inactive)",
+                    part_id,
+                )
 
-        # Mark part deactivated in part_data if no active models left
-        service.deactivate_part_if_no_active_models(part_id, breakpoint_id)
+            service.deactivate_part_if_no_active_models(
+                part_id, breakpoint_id
+            )
 
         # Create record in part_to_breakpoint (with parts-before payload)
         if not service.create_part_to_breakpoint(
@@ -2069,13 +2084,15 @@ def _process_update_action(
     service: EntityService,
     breakpoint_id: str,
     model_id: str,
+    apply_changes: bool = False,
 ) -> bool:
     """
-    Process UPDATE action.
-    
-    UPDATE: part_no_before NOT NULL, part_no_after NOT NULL, same part_number.
-    Creates a new version of the part with all relationships.
-    Old version is deactivated for the specified model.
+    Process an UPDATE action according to the breakpoint status.
+
+    Creates a new part version and its relationships. For approved/published
+    breakpoints the new link is inactive and the old version remains active.
+    For a closed breakpoint the new version is activated and the old version
+    is deactivated immediately.
     """
     part_number_before = _get_record_value(record, 'part_no_before')
     part_number_after = _get_record_value(record, 'part_no_after')
@@ -2143,19 +2160,32 @@ def _process_update_action(
             logger.error("Failed to create relations for new version of part %s", new_part_id)
             return False
 
-        # Activate new version for model
-        if not service.activate_part_for_model(
-            new_part_id, model_id, configuration_id, part_per_vehicle, breakpoint_id
+        # A new version is active immediately only for a closed breakpoint.
+        if not service.set_part_model_state(
+            new_part_id,
+            model_id,
+            configuration_id,
+            part_per_vehicle,
+            breakpoint_id,
+            is_active=apply_changes,
         ):
-            logger.error("Failed to activate new part %s for model", new_part_id)
+            logger.error(
+                "Failed to create PartToModel for new part %s", new_part_id
+            )
             return False
 
         # Deactivate old version for model (only for specified model)
-        if not service.deactivate_part_for_model(old_part_id, model_id, breakpoint_id):
-            logger.warning("Failed to deactivate old part %s for model", old_part_id)
+        if apply_changes:
+            if not service.deactivate_part_for_model(
+                old_part_id, model_id, breakpoint_id
+            ):
+                logger.warning(
+                    "Failed to deactivate old part %s for model", old_part_id
+                )
 
-        # Mark old version deactivated in part_data if no active models left
-        service.deactivate_part_if_no_active_models(old_part_id, breakpoint_id)
+            service.deactivate_part_if_no_active_models(
+                old_part_id, breakpoint_id
+            )
 
         # Resolve line_id again (cached, cheap) for part_to_breakpoint payload
         line_id = None
@@ -2215,12 +2245,13 @@ def _process_replace_action(
     service: EntityService,
     breakpoint_id: str,
     model_id: str,
+    apply_changes: bool = False,
 ) -> bool:
     """
-    Process REPLACE action.
-    
-    REPLACE: part_no_before NOT NULL, part_no_after NOT NULL, different part_number.
-    First DELETE (deactivate old part), then ADD (create new part).
+    Process a REPLACE action according to the breakpoint status.
+
+    Creates DELETE and ADD history records. Old-part deactivation and
+    new-part activation happen immediately only for a closed breakpoint.
     """
     part_number_before = _get_record_value(record, 'part_no_before')
     part_number_after = _get_record_value(record, 'part_no_after')
@@ -2246,11 +2277,17 @@ def _process_replace_action(
             supplier_id = service.mapper.get_supplier_id_by_name(supplier_name_before, lang='en')
 
         # Deactivate old part for model
-        if not service.deactivate_part_for_model(old_part_id, model_id, breakpoint_id):
-            logger.warning("Failed to deactivate old part %s for model", old_part_id)
+        if apply_changes:
+            if not service.deactivate_part_for_model(
+                old_part_id, model_id, breakpoint_id
+            ):
+                logger.warning(
+                    "Failed to deactivate old part %s for model", old_part_id
+                )
 
-        # Mark old part deactivated in part_data if no active models left
-        service.deactivate_part_if_no_active_models(old_part_id, breakpoint_id)
+            service.deactivate_part_if_no_active_models(
+                old_part_id, breakpoint_id
+            )
 
         # Create record in part_to_breakpoint for DELETE (new_part_id = NULL)
         if not service.create_part_to_breakpoint(
@@ -2265,7 +2302,13 @@ def _process_replace_action(
 
         # STEP 2: ADD - create new part
         # Use _process_add_action to create new part with all relationships
-        add_success = _process_add_action(record, service, breakpoint_id, model_id)
+        add_success = _process_add_action(
+            record,
+            service,
+            breakpoint_id,
+            model_id,
+            apply_changes=apply_changes,
+        )
         if not add_success:
             logger.error("Failed to create new part in REPLACE action")
             return False
@@ -2313,8 +2356,17 @@ def _process_single_breakpoint(
         'breakpoint_id': None,
         'records_processed': 0,
         'actions': {'ADD': 0, 'DELETE': 0, 'UPDATE': 0, 'REPLACE': 0},
+        'status': None,
+        'applied': False,
+        'user_message': None,
         'error': None,
     }
+
+    status = str(
+        breakpoint_record.get('status') or 'no data'
+    ).strip().lower()
+    apply_immediately = status == 'closed'
+    result['status'] = status
 
     try:
         with engine.begin() as connection:
@@ -2392,6 +2444,13 @@ def _process_single_breakpoint(
 
             result['breakpoint_id'] = breakpoint_id
 
+            logger.info(
+                "Breakpoint %s status=%s: apply_immediately=%s",
+                breakpoint_number,
+                status,
+                apply_immediately,
+            )
+
             # Resolve target models (1 breakpoint = 1 BOM, N models)
             bom_product_code = None
             configuration = None
@@ -2461,13 +2520,37 @@ def _process_single_breakpoint(
 
                         success = False
                         if action == BP_ACTION_TYPES['ADD']:
-                            success = _process_add_action(effective_record, service, breakpoint_id, model_id)
+                            success = _process_add_action(
+                                effective_record,
+                                service,
+                                breakpoint_id,
+                                model_id,
+                                apply_changes=apply_immediately,
+                            )
                         elif action == BP_ACTION_TYPES['DELETE']:
-                            success = _process_delete_action(effective_record, service, breakpoint_id, model_id)
+                            success = _process_delete_action(
+                                effective_record,
+                                service,
+                                breakpoint_id,
+                                model_id,
+                                apply_changes=apply_immediately,
+                            )
                         elif action == BP_ACTION_TYPES['UPDATE']:
-                            success = _process_update_action(effective_record, service, breakpoint_id, model_id)
+                            success = _process_update_action(
+                                effective_record,
+                                service,
+                                breakpoint_id,
+                                model_id,
+                                apply_changes=apply_immediately,
+                            )
                         elif action == BP_ACTION_TYPES['REPLACE']:
-                            success = _process_replace_action(effective_record, service, breakpoint_id, model_id)
+                            success = _process_replace_action(
+                                effective_record,
+                                service,
+                                breakpoint_id,
+                                model_id,
+                                apply_changes=apply_immediately,
+                            )
 
                         if not success:
                             raise RuntimeError(
@@ -2478,6 +2561,33 @@ def _process_single_breakpoint(
                 result['records_processed'] += 1
                 result['actions'][action] += 1
 
+            if apply_immediately:
+                user_message = (
+                    f"Breakpoint {breakpoint_number} has status 'closed'. "
+                    "Changes were applied automatically."
+                )
+            elif status == 'approved':
+                user_message = (
+                    f"Breakpoint {breakpoint_number} has status 'approved'. "
+                    "Changes were loaded but not applied. Publish and close "
+                    "the breakpoint via bp_modify_api to apply them."
+                )
+            elif status == 'published':
+                user_message = (
+                    f"Breakpoint {breakpoint_number} has status 'published'. "
+                    "Changes were loaded but not applied. Close the "
+                    "breakpoint via bp_modify_api to apply them."
+                )
+            else:
+                user_message = (
+                    f"Breakpoint {breakpoint_number} has status '{status}'. "
+                    "Changes were loaded but not applied."
+                )
+
+            result['user_message'] = user_message
+            logger.info(user_message)
+
+            result['applied'] = apply_immediately
             result['success'] = True
             logger.info(
                 "Breakpoint %s processed successfully: %d changes (domain=%s, nature=%s)",
@@ -2554,6 +2664,12 @@ def load_bp_pipeline(
         transformed_data: Dictionary with 'breakpoint_df' and 'junction_df'
         engine: Optional SQLAlchemy engine
         preserve_mapper_cache: If True, keep mapper cache after loading
+
+    Status-aware behavior:
+        - Closed: changes are applied automatically
+        - Approved/Published: changes are loaded and staged, but not applied
+        - Each breakpoint result includes status, success, applied and
+          user_message for Airflow logs and bp_upload_api reporting
 
     Returns:
         Dict with loading statistics and results
