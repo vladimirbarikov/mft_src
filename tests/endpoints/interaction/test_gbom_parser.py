@@ -2,8 +2,13 @@
 
 All Excel inputs are generated in memory via openpyxl — no files on disk.
 
-Version: 1.0.0
-Last Modified: 2026-12-16
+Version: 1.1.0
+Compatibility: Python 3.14.4+, Flask 3.0.3+
+Maintainer: PLD Engineering Center
+Created: 2026-12-16
+Last Modified: 2026-12-17
+License: MIT
+Status: Development
 """
 
 import io
@@ -19,11 +24,11 @@ from endpoints.interaction.gbom_parser import (
 )
 
 _GBOM_HEADER = [
-    'Part No.', 'Part Name(CHN)', 'Update Type', 'BOM Product', 'Quantity',
-    'Supplier Name', 'Change Order No.', 'MCO No.', 'Change Description',
-    'Solution', 'Production Part Disposal', 'Interchangeable', 'In Stock',
-    'Color Code', 'Color Name', 'Workcenter No.', 'Workcenter Name',
-    'New Part Available Date',
+    'Part No.', 'Part Name(CHN)', 'Update Type', 'Change', 'BOM Product',
+    'Quantity', 'Supplier Name', 'Change Order No.', 'MCO No.',
+    'Change Description', 'Solution', 'Production Part Disposal',
+    'Interchangeable', 'In Stock', 'Color Code', 'Color Name',
+    'Workcenter No.', 'Workcenter Name', 'New Part Available Date',
 ]
 
 _PACKING_HEADER_CN = [
@@ -57,6 +62,7 @@ def _gbom_row(**overrides):
         'part_number': 'C1530820FDE',
         'part_name_ch': '六角头螺栓和平垫圈组合件',
         'update_type': 'Add',
+        'change': None,
         'bom_product': 'B02-R-BOM',
         'quantity': '3',
         'supplier': '上海上标集团紧固件有限公司,宁波敏达汽车科技股份有限公司',
@@ -110,7 +116,7 @@ def test_parse_gbom_returns_legs_with_parsed_fields():
     draft = parse_gbom(content, _GBOM_FILENAME)
 
     assert draft['breakpoint_number'] == 'BP26020395'
-    assert draft['warnings'] == []
+    assert not draft['warnings']
     assert len(draft['legs']) == 2
     add_leg = draft['legs'][0]
     delete_leg = draft['legs'][1]
@@ -139,7 +145,7 @@ def test_parse_gbom_rejects_filename_without_bp_number():
 def test_parse_gbom_rejects_missing_header_column():
     header = [col for col in _GBOM_HEADER if col != 'In Stock']
     row = _gbom_row()
-    row.pop(12)  # 'In Stock' position
+    row.pop(_GBOM_HEADER.index('In Stock'))  # 'In Stock' position
     with pytest.raises(ParserError, match='batch_plan'):
         parse_gbom(_make_xlsx([header, row]), _GBOM_FILENAME)
 
@@ -161,7 +167,72 @@ def test_parse_gbom_skips_unknown_update_type_with_warning():
     ]), _GBOM_FILENAME)
 
     assert [leg['part_number'] for leg in draft['legs']] == ['P2']
-    assert 'unknown Update Type' in draft['warnings'][0]
+    assert 'cannot determine the leg side' in draft['warnings'][0]
+
+
+def test_parse_gbom_replace_pair_becomes_delete_and_add():
+    """Update(Before)+Replace(After) with different parts = replacement."""
+    draft = parse_gbom(_gbom_xlsx([
+        _gbom_row(part_number='OLD01', update_type='Update',
+                  change='Before Change'),
+        _gbom_row(part_number='NEW01', update_type='Replace',
+                  change='After Change'),
+    ]), _GBOM_FILENAME)
+
+    assert [
+        (leg['leg_type'], leg['part_number']) for leg in draft['legs']
+    ] == [('DELETE', 'OLD01'), ('ADD', 'NEW01')]
+    assert not draft['warnings']
+
+
+def test_parse_gbom_update_pair_on_same_part_becomes_delete_and_add():
+    """Update(Before)+Update(After) with one part = attribute update."""
+    draft = parse_gbom(_gbom_xlsx([
+        _gbom_row(update_type='Update', change='Before Change'),
+        _gbom_row(update_type='Update', change='After Change',
+                  quantity='5'),
+    ]), _GBOM_FILENAME)
+
+    assert [leg['leg_type'] for leg in draft['legs']] == ['DELETE', 'ADD']
+    assert draft['legs'][0]['part_number'] == 'C1530820FDE'
+    assert draft['legs'][1]['part_number'] == 'C1530820FDE'
+    assert draft['legs'][1]['part_per_vehicle'] == 5
+    assert not draft['warnings']
+
+
+def test_parse_gbom_change_marker_wins_over_update_type():
+    """Change='Before Change' beats Update Type='Add' (legacy _role rule)."""
+    draft = parse_gbom(_gbom_xlsx([
+        _gbom_row(update_type='Add', change='Before Change'),
+        _gbom_row(update_type='Update', change='After Change'),
+    ]), _GBOM_FILENAME)
+
+    assert [leg['leg_type'] for leg in draft['legs']] == ['DELETE', 'ADD']
+    assert not draft['warnings']
+
+
+def test_parse_gbom_skips_update_replace_without_change_marker():
+    """Update/Replace with empty Change cannot be classified (legacy '')."""
+    draft = parse_gbom(_gbom_xlsx([
+        _gbom_row(part_number='P1', update_type='Replace'),
+        _gbom_row(part_number='P2', update_type='Update'),
+        _gbom_row(part_number='P3'),
+    ]), _GBOM_FILENAME)
+
+    assert [leg['part_number'] for leg in draft['legs']] == ['P3']
+    assert len(draft['warnings']) == 2
+    assert 'cannot determine the leg side' in draft['warnings'][0]
+
+
+def test_parse_gbom_warns_on_unbalanced_before_after():
+    """A Before Change row without its After counterpart = broken pair."""
+    draft = parse_gbom(_gbom_xlsx([
+        _gbom_row(part_number='OLD01', change='Before Change'),
+        _gbom_row(part_number='P2'),
+    ]), _GBOM_FILENAME)
+
+    assert [leg['leg_type'] for leg in draft['legs']] == ['DELETE', 'ADD']
+    assert any('unbalanced' in warning for warning in draft['warnings'])
 
 
 def test_parse_gbom_splits_suppliers_on_all_separators():
@@ -207,7 +278,7 @@ def test_parse_packing_list_forward_fills_merged_pallet_cells():
     ]), _PACKING_FILENAME)
 
     assert result['batch_code'] == 'RAP2477'
-    assert result['warnings'] == []
+    assert not result['warnings']
     assert set(result['parts']) == {'P1', 'P2'}
     p2_variant = result['parts']['P2'][0]
     assert p2_variant['pallet_length_mm'] == 2280
@@ -327,7 +398,7 @@ def test_attach_packaging_enriches_add_legs_only():
     }
     assert add_leg['part_weight_kg'] == 0.5
     assert delete_leg['packaging'] is None
-    assert delete_leg['warnings'] == []
+    assert not delete_leg['warnings']
     assert missing_leg['packaging'] is None
     assert 'No packaging rows' in missing_leg['warnings'][0]
 
