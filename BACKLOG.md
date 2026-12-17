@@ -231,6 +231,25 @@ Legend:
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
 
+_2026-12-17_
+- ✅ **BP changes were applied without respecting breakpoint status**
+  (`dags/bp/bp_loader.py`, `dags/bp/bp_dag.py`,
+  `endpoints/modify/bp_modify_api.py`,
+  `endpoints/upload/base_upload_api.py`,
+  `endpoints/upload/bp_upload_api.py`, 2026-12-17) —
+  Closed Excel breakpoints are now applied automatically, while
+  Approved/Published breakpoints stage inactive PartToModel links and
+  leave current production data unchanged. The upload status endpoint
+  reads DAG Run and `load_bp_data` XCom results and reports applied,
+  loaded-not-applied and failed breakpoints. Verified: 245 pytest tests
+  passed.
+
+- ✅ **BP required-column validation was silently bypassed**
+  (`config/columns_config.py`, `tests/dags/bp/test_bp_loader.py`,
+  2026-12-17) — renamed the incorrect `BP_TABLE_REQUIREMENTS` key from
+  `breakpoint_date_plan` to `breakpoint_data`. Missing required columns
+  now fail validation as expected; the original regression test passes.
+
 _2026-12-14_
 - ✅ **Global domain-based directory refactoring** (`dags/`, `endpoints/`, `tests/`) — 
   the flat `dags/tasks/` directory was becoming a dumping ground for both BP and MFT 
