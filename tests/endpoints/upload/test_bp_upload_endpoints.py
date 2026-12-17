@@ -5,11 +5,10 @@ Exercises the Flask layer end-to-end (routing, JWT auth, role guards,
 multipart file handling, status mapping) without touching real Airflow
 or ClamAV.
 
-BPUploadAPI does NOT override any behavior from BaseUploadAPI — it only
-sets class attributes (API_NAME, DAG id, required sheet name). Its
-entire business logic is therefore already covered by the 34 tests in
-tests/test_base_upload_api.py. This module deliberately tests only the
-Flask layer.
+BPUploadAPI extends BaseUploadAPI with asynchronous DAG status retrieval
+and BP-specific result formatting. Shared Airflow/XCom transport is covered
+in test_base_upload_api.py; this module verifies the Flask contract and
+user-facing breakpoint groups.
 
 The module-level `upload_api` singleton in endpoints.upload.bp_upload_api is
 monkeypatched to a fresh BPUploadAPI per test — otherwise the
@@ -17,11 +16,11 @@ metadata_store leaks state between tests. Tests that only need the
 side-effect (isolation) use @pytest.mark.usefixtures; tests that also
 interact with the store take the fixture as a parameter.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, openpyxl 3.1+
 Maintainer: PLD Engineering Center
 Created: 2026-12-11
-Last Modified: 2026-12-11
+Last Modified: 2026-12-17
 License: MIT
 Status: Development
 """
@@ -207,6 +206,10 @@ def test_upload_happy_path(
     assert body['file']['format'] == 'xlsx'
     assert body['file']['total_rows'] == 3
     assert body['file']['original_filename'] == 'bp_data.xlsx'
+    assert body['processing_status'] == 'running'
+    assert 'status_url' in body
+    assert body['status_url'].endswith('/status')
+    assert 'bp_etl_pipeline запущен' in body['message']
 
 
 @pytest.mark.usefixtures("fresh_bp_upload_api")
@@ -309,3 +312,118 @@ def test_get_file_status_not_found(bp_upload_client, auth_admin_headers):
         headers=auth_admin_headers,
     )
     assert r.status_code == 404
+
+
+def test_get_file_status_while_dag_is_running(
+    bp_upload_client,
+    auth_admin_headers,
+    fresh_bp_upload_api,
+    monkeypatch,
+):
+    fresh_bp_upload_api.metadata_store.add('f1', {
+        'name': 'bp_data.xlsx',
+        'dag_run_id': 'run_1',
+    })
+    monkeypatch.setattr(
+        fresh_bp_upload_api,
+        'get_airflow_task_result',
+        lambda dag_run_id, task_id: ({'state': 'running'}, None),
+    )
+
+    response = bp_upload_client.get(
+        '/api/bp/upload/file/f1/status',
+        headers=auth_admin_headers,
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['processing_status'] == 'running'
+    assert body['result_available'] is False
+    assert 'обрабатывается' in body['message']
+
+
+def test_get_file_status_returns_breakpoint_application_report(
+    bp_upload_client,
+    auth_admin_headers,
+    fresh_bp_upload_api,
+    monkeypatch,
+):
+    fresh_bp_upload_api.metadata_store.add('f1', {
+        'name': 'bp_data.xlsx',
+        'dag_run_id': 'run_1',
+    })
+
+    load_results = {
+        'breakpoint_results': {
+            'BP26001293': {
+                'success': True,
+                'status': 'closed',
+                'applied': True,
+                'error': None,
+            },
+            'BP26000175': {
+                'success': True,
+                'status': 'approved',
+                'applied': False,
+                'error': None,
+            },
+            'BP26002105': {
+                'success': True,
+                'status': 'published',
+                'applied': False,
+                'error': None,
+            },
+            'BP26009999': {
+                'success': False,
+                'status': 'closed',
+                'applied': False,
+                'error': 'Part not found',
+            },
+        },
+    }
+
+    monkeypatch.setattr(
+        fresh_bp_upload_api,
+        'get_airflow_task_result',
+        lambda dag_run_id, task_id: (
+            {'state': 'failed'},
+            load_results,
+        ),
+    )
+
+    response = bp_upload_client.get(
+        '/api/bp/upload/file/f1/status',
+        headers=auth_admin_headers,
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['result_available'] is True
+    assert body['processing_status'] == 'completed_with_errors'
+    assert body['summary'] == {
+        'applied': 1,
+        'loaded_not_applied': 2,
+        'failed': 1,
+    }
+
+    assert [
+        item['bp_no'] for item in body['applied_breakpoints']
+    ] == ['BP26001293']
+    assert [
+        item['bp_no']
+        for item in body['loaded_not_applied_breakpoints']
+    ] == ['BP26000175', 'BP26002105']
+    assert [
+        item['bp_no'] for item in body['failed_breakpoints']
+    ] == ['BP26009999']
+
+    assert 'применены в базе' in (
+        body['applied_breakpoints'][0]['message']
+    )
+    assert 'статус Approved' in (
+        body['loaded_not_applied_breakpoints'][0]['message']
+    )
+    assert 'статус Published' in (
+        body['loaded_not_applied_breakpoints'][1]['message']
+    )
+    assert 'Part not found' in body['failed_breakpoints'][0]['message']
