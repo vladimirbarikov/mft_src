@@ -9,8 +9,13 @@ and the Flask endpoints via the test client with real JWT tokens.
 
 All Excel inputs are generated in memory via openpyxl — no files on disk.
 
-Version: 1.0.0
-Last Modified: 2026-12-16
+Version: 1.1.0
+Compatibility: Python 3.14.4+, Flask 3.0.3+
+Maintainer: PLD Engineering Center
+Created: 2026-12-16
+Last Modified: 2026-12-17
+License: MIT
+Status: Development
 """
 
 import io
@@ -272,11 +277,11 @@ def _report_xlsx(data_rows, header=('BP No.', 'BOM Product', 'Extra')):
 
 
 _GBOM_HEADER = [
-    'Part No.', 'Part Name(CHN)', 'Update Type', 'BOM Product', 'Quantity',
-    'Supplier Name', 'Change Order No.', 'MCO No.', 'Change Description',
-    'Solution', 'Production Part Disposal', 'Interchangeable', 'In Stock',
-    'Color Code', 'Color Name', 'Workcenter No.', 'Workcenter Name',
-    'New Part Available Date',
+    'Part No.', 'Part Name(CHN)', 'Update Type', 'Change', 'BOM Product',
+    'Quantity', 'Supplier Name', 'Change Order No.', 'MCO No.',
+    'Change Description', 'Solution', 'Production Part Disposal',
+    'Interchangeable', 'In Stock', 'Color Code', 'Color Name',
+    'Workcenter No.', 'Workcenter Name', 'New Part Available Date',
 ]
 
 _PACKING_HEADER_CN = [
@@ -298,6 +303,7 @@ def _gbom_row(**overrides):
         'part_number': 'C1530820FDE',
         'part_name_ch': '六角头螺栓和平垫圈组合件',
         'update_type': 'Add',
+        'change': None,
         'bom_product': 'B02-R-BOM',
         'quantity': '3',
         'supplier': '供应商A',
@@ -1431,7 +1437,7 @@ def test_stage_breakpoint_processes_mixed_legs():
     old_part = _part(number='C1550820F3E', version=1, part_id='PRT_old')
     service, session = _service(
         tables=dict(_STAGE_TABLES),
-        execute_results=[[], [old_part]],  # ADD next_version, DELETE latest
+        execute_results=[[old_part], []],  # DELETE latest, ADD next_version
     )
     result = service.stage_breakpoint(
         _draft([_add_leg(), _delete_leg()]))
@@ -1439,11 +1445,37 @@ def test_stage_breakpoint_processes_mixed_legs():
     assert result['legs'] == {'add': 1, 'delete': 1}
     ptbs = session.added_of(PartToBreakpoint)
     assert len(ptbs) == 2
-    add_ptb = ptbs[0]
-    delete_ptb = ptbs[1]
-    assert add_ptb.old_part_id is None
+    delete_ptb = ptbs[0]  # DELETE legs stage before ADD legs
+    add_ptb = ptbs[1]
     assert delete_ptb.new_part_id is None
     assert delete_ptb.old_part_id == 'PRT_old'
+    assert add_ptb.old_part_id is None
+
+
+def test_stage_breakpoint_delete_runs_before_add_for_same_part():
+    """Attribute update / redistribution stages DELETE + ADD for one
+    part_number in a single breakpoint: the DELETE leg must resolve the
+    PRE-EXISTING active version, not the version staged by the ADD leg
+    inside the same transaction (autoflush would expose it)."""
+    old_part = _part(number='C1530820FDE', version=3, part_id='PRT_old')
+    service, session = _service(
+        tables=dict(_STAGE_TABLES),
+        # draft order is ADD-then-DELETE; stage reorders to DELETE-first
+        execute_results=[[old_part], [old_part]],
+    )
+    result = service.stage_breakpoint(_draft(
+        [_add_leg(), _delete_leg(part_number='C1530820FDE')],
+    ))
+
+    assert result['legs'] == {'add': 1, 'delete': 1}
+    delete_ptb, add_ptb = session.added_of(PartToBreakpoint)
+    assert delete_ptb.old_part_id == 'PRT_old'  # pre-existing version
+    assert delete_ptb.new_part_id is None
+    part = session.added_of(PartData)[0]
+    assert part.version_number == 4  # bumped from the resolved old version
+    assert part.part_id != 'PRT_old'
+    assert add_ptb.new_part_id == part.part_id
+    assert add_ptb.old_part_id is None
 
 
 # ---------------------------------------------------------------------------
