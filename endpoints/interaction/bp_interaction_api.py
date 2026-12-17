@@ -66,11 +66,11 @@ DEPENDENCIES:
     SQLAlchemy 1.4.54+   - Database ORM
     openpyxl 3.1+        - Excel parsing
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-12-16
-Last Modified: 2026-12-16
+Last Modified: 2026-12-17
 License: MIT
 Status: Development
 """
@@ -873,7 +873,15 @@ class BPInteractionService(BaseModifyService):
         created_parts: List[Dict[str, Any]] = []
         add_count = 0
         delete_count = 0
-        for leg in draft['legs']:
+        # DELETE legs first: they must resolve the PRE-EXISTING active
+        # version of a part. Attribute updates / workcenter redistribution
+        # stage DELETE + ADD for the same part_number in one breakpoint,
+        # and after an ADD leg the freshly staged version would become
+        # "latest active" inside this transaction (autoflush).
+        ordered_legs = sorted(
+            draft['legs'], key=lambda leg: leg['leg_type'] == 'ADD'
+        )
+        for leg in ordered_legs:
             if leg['leg_type'] == 'ADD':
                 self._stage_add_leg(leg, bp, warnings, created_parts)
                 add_count += 1
