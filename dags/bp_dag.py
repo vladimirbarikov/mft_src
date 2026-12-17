@@ -10,11 +10,11 @@ ETL (Extract, Transform, Load) pipeline for technical changes of parts data (Bre
 The pipeline processes Excel-based technical changes of parts data, transforms it, 
 and loads it into a PostgreSQL database with proper referential integrity.
 
-Version: 2.2.0
+Version: 2.2.1
 Compatibility: Python 3.14.4+, Apache Airflow 3.0.6+
 Maintainer: PLD Engineering Center
 Created: 2026-08-04
-Last Modified: 2026-12-02
+Last Modified: 2026-12-17
 Status: Production Ready
 License: MIT
 """
@@ -951,10 +951,15 @@ def bp_etl_pipeline():
         serialized_junction_df_b64: str,
     ) -> dict:
         """
-        Task loads BP pipeline data (breakpoints + junction records).
+        Load BP pipeline data according to each breakpoint's status.
+
+        Closed breakpoints are applied automatically. Approved and published
+        breakpoints are loaded with inactive staged PartToModel links and do
+        not change current production data. Each breakpoint result is logged
+        and returned through XCom for bp_upload_api status reporting.
 
         Per-breakpoint transactions: a failed breakpoint is rolled back
-        without affecting the others (see bp_loader.load_bp_pipeline).
+        without affecting the others.
         """
         # The import has been moved to a function in order to:
         #  - Speed up DAG loading (from 30+ seconds to < 2 seconds)
@@ -975,6 +980,19 @@ def bp_etl_pipeline():
 
         # Loading with per-breakpoint transactions
         results = load_bp_pipeline(transformed_data=transformed_data, engine=None)
+
+        # User-facing outcome for every breakpoint in the Airflow task log.
+        for bp_no, bp_result in results['breakpoint_results'].items():
+            user_message = bp_result.get('user_message')
+            if user_message:
+                logger.info("BP RESULT: %s", user_message)
+            elif bp_result.get('error'):
+                logger.error(
+                    "BP RESULT: breakpoint %s failed; changes were not "
+                    "applied. Error: %s",
+                    bp_no,
+                    bp_result['error'],
+                )
 
         # Logging the results
         logger.info(
@@ -1007,6 +1025,20 @@ def bp_etl_pipeline():
         DAG run is marked as failed and the errors become visible.
         """
         from airflow.exceptions import AirflowException  # pylint: disable=import-outside-toplevel
+
+        for bp_no, bp_result in load_results.get(
+            'breakpoint_results', {}
+        ).items():
+            user_message = bp_result.get('user_message')
+            if user_message:
+                logger.info("BP RESULT: %s", user_message)
+            elif bp_result.get('error'):
+                logger.error(
+                    "BP RESULT: breakpoint %s failed; changes were not "
+                    "applied. Error: %s",
+                    bp_no,
+                    bp_result['error'],
+                )
 
         failed = load_results.get('failed', 0)
         errors = load_results.get('errors', [])
