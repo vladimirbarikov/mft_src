@@ -20,11 +20,11 @@ Mirrors bp_loader v1.5.0 language columns (database v2.3.0):
 
 Run:  pytest tests/test_bp_loader.py --no-cov -v
 
-Version: 1.2.1
+Version: 1.3.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-11-26
-Last Modified: 2026-12-14
+Last Modified: 2026-12-17
 License: MIT
 Status: Development
 """
@@ -34,6 +34,7 @@ import sys
 from typing import Any
 
 import polars as pl
+import pytest
 
 # The relative path to the root project directory
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -128,7 +129,7 @@ class FakeConnection:
 
     def execute(self, statement, params=None):
         if isinstance(statement, Insert):
-            table = statement.table.name
+            table = statement.table.name  # pyright: ignore[reportFunctionMemberAccess]
             self.calls.append(('insert', table, params))
             return FakeResult(
                 scalar=self.insert_scalar.get(table),
@@ -164,10 +165,19 @@ class StubMapper(BPObjectMapper):  # pylint: disable=super-init-not-called
     every method used by the loader is overridden below.
     """
 
-    def __init__(self, part_ids=None, supplier_ids=None, configuration_ids=None,
-                 workshop_ids=None, line_ids=None, breakpoint_ids=None,
-                 bom_models=None, batch_models=None,
-                 box_ids=None, pallet_ids=None):
+    def __init__(  # pylint: disable=super-init-not-called
+            self,
+            part_ids=None,
+            supplier_ids=None,
+            configuration_ids=None,
+            workshop_ids=None,
+            line_ids=None,
+            breakpoint_ids=None,
+            bom_models=None,
+            batch_models=None,
+            box_ids=None,
+            pallet_ids=None
+    ):
         self.part_ids = part_ids or {}
         self.supplier_ids = supplier_ids or {}
         self.configuration_ids = configuration_ids or {}
@@ -902,19 +912,29 @@ class TestCreateNewPartVersion:
 # ============================================================================
 
 class TestActivateDeactivate:
-    """Tests for activate_part_for_model() / deactivate_part_for_model()."""
+    """Tests for PartToModel state and deactivation helpers."""
 
-    def test_activate_with_quantity(self, monkeypatch):
+    @pytest.mark.parametrize('is_active', [True, False])
+    def test_set_part_model_state(self, monkeypatch, is_active):
         recorder = patch_helpers(monkeypatch, HelperRecorder())
         service = make_service()
-        assert service.activate_part_for_model(
-            'PRT_1', 'MDL_1', 'CFG_1', 2, 'BPT_1'
+
+        assert service.set_part_model_state(
+            'PRT_1',
+            'MDL_1',
+            'CFG_1',
+            2,
+            'BPT_1',
+            is_active=is_active,
         ) is True
+
         call = recorder.without_calls[0]
         assert call['model'] == 'PartToModel'
-        assert call['values']['is_active'] is True
+        assert call['values']['is_active'] is is_active
         assert call['values']['part_per_vehicle'] == 2
-        assert call['conflict_cols'] == ['part_id', 'model_id', 'configuration_id']
+        assert call['conflict_cols'] == [
+            'part_id', 'model_id', 'configuration_id'
+        ]
 
     def test_deactivate_success(self):
         connection = FakeConnection(text_rowcount=1)
@@ -1015,7 +1035,13 @@ class TestProcessAddAction:
         )
         service = make_service(mapper=mapper)
         record = make_add_record()
-        assert _process_add_action(record, service, 'BPT_1', 'MDL_1') is True
+        assert _process_add_action(
+            record,
+            service,
+            'BPT_1',
+            'MDL_1',
+            apply_changes=True,
+        ) is True
 
         # PartToModel activation + part_to_breakpoint record
         models = [c['model'] for c in recorder.without_calls]
@@ -1063,7 +1089,12 @@ class TestProcessDeleteAction:
             supplier_ids={'acme': 'SUP_1'},
         )
         service = make_service(connection=connection, mapper=mapper)
-        assert _process_delete_action(self._record(), service, 'BPT_1', 'MDL_1') is True
+        assert _process_delete_action(
+            self._record(),
+            service,
+            'BPT_1',
+            'MDL_1'
+        ) is True
 
         ptb = recorder.without_calls[0]
         assert ptb['model'] == 'PartToBreakpoint'
@@ -1109,7 +1140,11 @@ class TestProcessUpdateAction:
             supplier_ids={'acme': 'SUP_1'},
         )
         service = make_service(connection=connection, mapper=mapper)
-        assert _process_update_action(self._record(), service, 'BPT_1', 'MDL_1') is True
+        assert _process_update_action(
+            self._record(),
+            service, 'BPT_1',
+            'MDL_1'
+        ) is True
 
         models = [c['model'] for c in recorder.without_calls]
         assert models == ['PartToModel', 'PartToBreakpoint']
@@ -1123,6 +1158,42 @@ class TestProcessUpdateAction:
         patch_helpers(monkeypatch, HelperRecorder())
         service = make_service()
         assert _process_update_action(self._record(), service, 'BPT_1', 'MDL_1') is False
+
+    def test_staged_update_keeps_old_version_active(self, monkeypatch):
+        recorder = patch_helpers(
+            monkeypatch,
+            HelperRecorder(bulk_ids={'PartData': ['PRT_v2']}),
+        )
+        connection = FakeConnection(
+            text_scalar=2,
+            select_scalar={'PartData': 'PRT_orig'},
+        )
+        mapper = StubMapper(
+            part_ids={'P-001': 'PRT_v1'},
+            configuration_ids={'premium': 'CFG_1'},
+            supplier_ids={'acme': 'SUP_1'},
+        )
+        service = make_service(connection=connection, mapper=mapper)
+
+        assert _process_update_action(
+            self._record(),
+            service,
+            'BPT_1',
+            'MDL_1',
+            apply_changes=False,
+        ) is True
+
+        ptm_calls = [
+            c for c in recorder.without_calls
+            if c['model'] == 'PartToModel'
+        ]
+        assert len(ptm_calls) == 1
+        assert ptm_calls[0]['values']['is_active'] is False
+
+        assert not any(
+            call[0] == 'text' and 'UPDATE part_to_model' in call[1]
+            for call in connection.calls
+        )
 
 
 class TestProcessReplaceAction:
@@ -1154,7 +1225,12 @@ class TestProcessReplaceAction:
             supplier_ids={'acme': 'SUP_1'},
         )
         service = make_service(connection=connection, mapper=mapper)
-        assert _process_replace_action(self._record(), service, 'BPT_1', 'MDL_1') is True
+        assert _process_replace_action(
+            self._record(),
+            service,
+            'BPT_1',
+            'MDL_1'
+        ) is True
 
         ptb_calls = [c for c in recorder.without_calls
                      if c['model'] == 'PartToBreakpoint']
@@ -1187,36 +1263,81 @@ class TestProcessSingleBreakpoint:
         engine: Any = FakeEngine(connection)
         return recorder, engine
 
-    def test_add_applied_to_every_resolved_model(self, monkeypatch):
+    @pytest.mark.parametrize(
+        'status,expected_applied',
+        [
+            ('approved', False),
+            ('published', False),
+            ('closed', True),
+        ],
+    )
+    def test_status_controls_automatic_application(
+        self,
+        monkeypatch,
+        status,
+        expected_applied,
+    ):
         mapper = StubMapper(
             configuration_ids={'premium': 'CFG_1'},
             supplier_ids={'acme': 'SUP_1'},
-            # Batch tables are empty -> fallback to ALL models of the BOM
             bom_models={'a01g-r-bom': ['MDL_1', 'MDL_2']},
         )
         recorder, engine = self._setup(monkeypatch)
 
         result = _process_single_breakpoint(
-            'BP26020395', make_bp_record(), [make_add_record()], engine, mapper
+            'BP26020395',
+            make_bp_record(status=status),
+            [make_add_record()],
+            engine,
+            mapper,
         )
 
         assert result['success'] is True
-        assert result['breakpoint_id'] == 'BPT_1'
+        assert result['applied'] is expected_applied
         assert result['records_processed'] == 1
-        assert result['actions'] == {'ADD': 1, 'DELETE': 0, 'UPDATE': 0, 'REPLACE': 0}
+        assert result['user_message'] is not None
+        assert result['breakpoint_id'] == 'BPT_1'
+        assert result['status'] == status
+        assert result['actions'] == {
+            'ADD': 1,
+            'DELETE': 0,
+            'UPDATE': 0,
+            'REPLACE': 0,
+        }
 
-        # The change is applied to EVERY resolved model
-        ptb_calls = [c for c in recorder.without_calls
-                     if c['model'] == 'PartToBreakpoint']
-        assert {c['values']['model_id'] for c in ptb_calls} == {'MDL_1', 'MDL_2'}
+        ptm_calls = [
+            c for c in recorder.without_calls
+            if c['model'] == 'PartToModel'
+        ]
+        assert len(ptm_calls) == 2
+        assert all(
+            c['values']['is_active'] is expected_applied
+            for c in ptm_calls
+        )
 
-        # Batch resolution was attempted first (batch_code from batch_plan)
+        ptb_calls = [
+            c for c in recorder.without_calls
+            if c['model'] == 'PartToBreakpoint'
+        ]
+
+        # Batch resolution is attempted before the BOM fallback.
         assert mapper.batch_calls == [('RAR', 'premium')]
 
-        # Classification fields are stored on the breakpoint
+        # Classification fields are stored on the breakpoint.
         bp_values = recorder.bulk_calls[0]['values_list'][0]
         assert 'change_domain' in bp_values
         assert 'change_nature' in bp_values
+        assert {
+            c['values']['model_id'] for c in ptb_calls
+        } == {'MDL_1', 'MDL_2'}
+
+        user_message = result.get('user_message')
+        assert isinstance(user_message, str)
+
+        if expected_applied:
+            assert 'applied automatically' in user_message
+        else:
+            assert 'not applied' in user_message
 
     def test_missing_bom_product_code_fails(self, monkeypatch):
         mapper = StubMapper()
