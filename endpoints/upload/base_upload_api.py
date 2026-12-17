@@ -12,6 +12,9 @@ This module provides a base class with common functionality for all upload APIs:
 - Thread-safe file metadata storage with auto-cleanup
 - Automatic DAG triggering in Apache Airflow with base64-encoded file content
 - Health check and file metadata helpers
+- DAG Run ID persistence in uploaded-file metadata
+- Airflow DAG Run status retrieval through the Flask API
+- Task result retrieval from the XCom return_value entry
 
 The BaseUploadAPI class is designed to be inherited by specific upload APIs:
     - MFTUploadAPI: Material Flow Table Excel uploads (sheet 'mft',
@@ -54,11 +57,11 @@ Environment Variables:
     MAX_EXCEL_ROWS: Maximum rows per sheet (default: 1000000)
     MAX_EXCEL_COLS: Maximum columns per sheet (default: 1000)
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+
 Maintainer: PLD Engineering Center
 Created: 2026-11-27
-Last Modified: 2026-11-27
+Last Modified: 2026-12-17
 License: MIT
 Status: Production Ready
 """
@@ -75,6 +78,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Lock
 from typing import Tuple, Optional, Dict, Any
+from urllib.parse import quote
 import zoneinfo
 
 # Third-party imports
@@ -226,6 +230,7 @@ class BaseUploadAPI:
         5. Excel content validation from memory (macros, encryption, structure)
         6. Store metadata in memory
         7. Trigger Airflow DAG with base64-encoded content
+           and store the returned dag_run_id in file metadata
 
     Designed to be inherited by specific upload API classes. Heirs override
     the class attributes below to configure their service.
@@ -824,6 +829,109 @@ class BaseUploadAPI:
                 "details": str(e)
             }
 
+    def _get_airflow_jwt(self) -> str:
+        """Return an Airflow JWT for read-only status requests."""
+        token_response = requests.post(
+            f"{self.airflow_api_url}/auth/token",
+            json={
+                "username": self.airflow_user,
+                "password": self.airflow_password,
+            },
+            timeout=15,
+        )
+
+        if token_response.status_code not in (200, 201):
+            raise RuntimeError(
+                f"Airflow authentication failed: "
+                f"HTTP {token_response.status_code}"
+            )
+
+        token_data = token_response.json()
+        jwt_token = (
+            token_data.get('access_token')
+            or token_data.get('token')
+            or token_data.get('jwt')
+        )
+        if not jwt_token:
+            raise RuntimeError("No access token in Airflow response")
+
+        return jwt_token
+
+    def get_airflow_task_result(
+        self,
+        dag_run_id: str,
+        task_id: str,
+    ) -> Tuple[Optional[Dict[str, Any]], Any]:
+        """
+        Return the DAG Run state and a task's XCom return_value.
+
+        Returns:
+            Tuple of (dag_run_data, xcom_value). xcom_value is None when
+            the task has not published its result yet.
+        """
+        try:
+            jwt_token = self._get_airflow_jwt()
+            headers = {"Authorization": f"Bearer {jwt_token}"}
+
+            dag_run_url = (
+                f"{self.airflow_api_url}/api/v2/dags/"
+                f"{quote(self.dag_id, safe='')}/dagRuns/"
+                f"{quote(dag_run_id, safe='')}"
+            )
+            dag_response = requests.get(
+                dag_run_url,
+                headers=headers,
+                timeout=15,
+            )
+            if dag_response.status_code != 200:
+                raise RuntimeError(
+                    f"Cannot read DAG Run: HTTP "
+                    f"{dag_response.status_code}"
+                )
+
+            dag_run_data = dag_response.json()
+            if not isinstance(dag_run_data, dict):
+                raise ValueError("Invalid DAG Run response format")
+
+            xcom_url = (
+                f"{dag_run_url}/taskInstances/"
+                f"{quote(task_id, safe='')}/xcomEntries/return_value"
+            )
+            xcom_response = requests.get(
+                xcom_url,
+                headers=headers,
+                timeout=15,
+            )
+
+            # The task has not produced return_value yet.
+            if xcom_response.status_code == 404:
+                return dag_run_data, None
+
+            if xcom_response.status_code != 200:
+                raise RuntimeError(
+                    f"Cannot read task XCom: HTTP "
+                    f"{xcom_response.status_code}"
+                )
+
+            xcom_data = xcom_response.json()
+            if not isinstance(xcom_data, dict):
+                raise ValueError("Invalid XCom response format")
+
+            return dag_run_data, xcom_data.get('value')
+
+        except (
+            requests.exceptions.RequestException,
+            RuntimeError,
+            ValueError,
+        ) as exc:
+            logger.error(
+                "Failed to read Airflow task result for DAG Run %s: %s",
+                dag_run_id,
+                exc,
+                exc_info=True,
+            )
+            return None, None
+
     # ========================================================================
     # UPLOAD REQUEST PROCESSING
     # ========================================================================
@@ -852,6 +960,9 @@ class BaseUploadAPI:
                     - dag_triggered: Boolean indicating DAG trigger status
                     - dag: DAG run response if successful
                     - warning/dag_error: Optional warnings if DAG trigger fails
+                    - The stored file metadata additionally contains
+                      dag_run_id, dag_id and processing_status after a
+                      successful DAG trigger
                 - int: HTTP status code:
                     - 200: Complete success
                     - 207: Partial success (file validated but DAG not triggered)
@@ -926,6 +1037,17 @@ class BaseUploadAPI:
 
             # Trigger DAG
             dag_success, dag_response = self.trigger_airflow_dag(file_metadata, file_content_b64)
+
+            if dag_success and dag_response:
+                file_metadata['dag_run_id'] = dag_response.get('dag_run_id')
+                file_metadata['dag_id'] = dag_response.get(
+                    'dag_id', self.dag_id
+                )
+                file_metadata['processing_status'] = dag_response.get(
+                    'state', 'running'
+                )
+                # Update the existing entry with the triggered DAG Run ID.
+                self.metadata_store.add(unique_id, file_metadata)
 
             response_data = {
                 'message': 'File uploaded successfully (streaming mode)',
