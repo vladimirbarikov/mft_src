@@ -60,10 +60,10 @@ KEY FEATURES:
         - For each part_to_breakpoint row: deactivates PartToModel of the
           old part leg, marks part_data deactivated when no active model
           links remain, activates (or creates) PartToModel of the new leg
-        - NOTE: the current bp_loader pipeline applies changes at load
-          time; when the staged activation mode lands with
-          bp_interaction_api, the canonical home of this function will be
-          revisited
+        - The ETL pipeline applies changes immediately only for breakpoints
+          already marked closed in Excel. Approved/published breakpoints are
+          staged with inactive PartToModel links and are applied here during
+          the published -> closed transition.
 
     6. Notification Management (phase 1):
         - POST creates the notification (notification_date + optional note)
@@ -123,11 +123,11 @@ DEPENDENCIES:
     pyjwt 2.8.0+         - JWT authentication
     SQLAlchemy 1.4.54+   - Database ORM
 
-Version: 1.1.0
+Version: 1.1.1
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-12-04
-Last Modified: 2026-12-14
+Last Modified: 2026-12-17
 License: MIT
 Status: Development
 """
@@ -812,9 +812,10 @@ class BPModifyService(BaseModifyService):
         deactivated_by_breakpoint_id IS NOT NULL, and part_data deactivation
         by IS NULL, so repeated calls are safe.
 
-        NOTE: the current bp_loader pipeline applies changes at load time;
-        when the staged activation mode lands with bp_interaction_api, the
-        canonical home of this function will be revisited.
+        The ETL pipeline applies changes immediately only for breakpoints
+        already marked closed in Excel. Approved/published breakpoints are
+        staged with inactive PartToModel links and are applied here during
+        the published -> closed transition.
         """
         ptb_rows = self.get_ptb_rows(bp.breakpoint_id)
 
