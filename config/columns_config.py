@@ -308,11 +308,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.4.0
+Version: 2.4.1
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-15
+Last Modified: 2026-12-17
 License: MIT
 Status: Production
 """
@@ -842,6 +842,8 @@ GBOM_COLUMN_MAPPING = {
     'Part No.': 'part_number',
     'Part Name(CHN)': 'part_name_ch',
     'Update Type': 'update_type',
+    # side marker: 'Before Change' / 'After Change'; wins over Update Type
+    'Change': 'change_marker',
     'BOM Product': 'bom_product_code',
     'Quantity': 'part_per_vehicle',
     'Supplier Name': 'supplier_names_raw',
