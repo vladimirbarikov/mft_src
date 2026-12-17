@@ -833,6 +833,29 @@ services:
       retries: 3
       start_period: 30s
 
+  bp-interaction-api:
+    <<: *api-common
+    container_name: bp_interaction_api
+    environment:
+      <<: *api-env
+      BP_INTERACTION_API_PORT: ${BP_INTERACTION_API_PORT:-5006}
+    command: python /app/endpoints/interaction/bp_interaction_api.py
+    ports:
+      - "5006:5006"
+    depends_on:
+      clamav:
+        condition: service_healthy
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5006/api/bp/interaction/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   bp-modify-api:
     <<: *api-common
     container_name: bp_modify_api
