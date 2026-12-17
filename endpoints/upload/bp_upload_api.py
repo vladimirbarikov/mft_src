@@ -13,7 +13,8 @@ Endpoints:
     GET /api/bp/upload/health - Health check for monitoring
     POST /api/bp/upload/upload-bp-excel - Main file upload endpoint (admin, editor only)
     GET /api/bp/upload/file/<file_id> - Get file metadata by ID (authenticated users)
-    GET /api/bp/upload/file/<file_id>/status - Check file existence status (authenticated users)
+    GET /api/bp/upload/file/<file_id>/status - Check DAG progress and get
+        applied / loaded-not-applied / failed breakpoint reports
 
 Environment Variables:
     FLASK_SECRET_KEY: Secret key for Flask sessions (required)
@@ -36,20 +37,21 @@ Usage Example:
     # Upload via curl:
     # curl -X POST -F file=@bp_data.xlsx http://localhost:5005/api/bp/upload/upload-bp-excel
 
-Version: 2.0.0
+Version: 2.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+
 Maintainer: PLD Engineering Center
 Created: 2026-11-26
-Last Modified: 2026-11-27
+Last Modified: 2026-12-17
 License: MIT
 Status: Production Ready
 """
 # Standard library imports
+import json
 import sys
 import os
 from functools import wraps
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 # Third-party imports
 from flask import Blueprint, Flask, jsonify
@@ -99,10 +101,9 @@ class BPUploadAPI(BaseUploadAPI):
     """
     Upload API for Breakpoint Excel files.
 
-    Inherits the complete upload pipeline from BaseUploadAPI and only
-    overrides the service-specific configuration:
-        - Triggers the bp_etl_pipeline DAG (env BP_DAG_ID)
-        - Requires the 'breakpoint' sheet in the uploaded workbook
+    Triggers bp_etl_pipeline and exposes asynchronous processing results.
+    The file status endpoint groups breakpoints into applied, loaded without
+    application, and failed according to actual load_bp_data XCom results.
     """
 
     API_NAME = 'bp'
@@ -110,6 +111,180 @@ class BPUploadAPI(BaseUploadAPI):
     DAG_ID_ENV_VAR = 'BP_DAG_ID'
     DEFAULT_DAG_ID = 'bp_etl_pipeline'
     DEFAULT_FIXED_SHEET_NAME = 'breakpoint'
+
+    def process_upload(self) -> Tuple[Dict[str, Any], int]:
+        """Upload the file and return a link to the asynchronous result."""
+        response_data, status_code = super().process_upload()
+
+        if response_data.get('dag_triggered'):
+            file_id = response_data.get('file', {}).get('unique_id')
+            response_data['message'] = (
+                'Файл принят. bp_etl_pipeline запущен. '
+                'Результат обработки доступен по status_url.'
+            )
+            response_data['processing_status'] = 'running'
+
+            if file_id:
+                response_data['status_url'] = (
+                    f'/api/bp/upload/file/{file_id}/status'
+                )
+
+        return response_data, status_code
+
+    @staticmethod
+    def _build_breakpoint_report(
+        load_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Group actual loader results by their application outcome."""
+        applied = []
+        loaded_not_applied = []
+        failed = []
+
+        breakpoint_results = load_results.get('breakpoint_results', {})
+
+        for bp_no, result in breakpoint_results.items():
+            status = str(result.get('status') or 'no data').lower()
+            item = {
+                'bp_no': bp_no,
+                'status': status,
+            }
+
+            if not result.get('success'):
+                error = result.get('error') or 'Неизвестная ошибка'
+                item['message'] = (
+                    f'Breakpoint {bp_no} не загружен, изменения не '
+                    f'применены. Ошибка: {error}'
+                )
+                failed.append(item)
+                continue
+
+            if result.get('applied'):
+                item['message'] = (
+                    f'Breakpoint {bp_no} загружен, изменения применены '
+                    f'в базе: статус Closed.'
+                )
+                applied.append(item)
+            elif status == 'approved':
+                item['message'] = (
+                    f'Breakpoint {bp_no} загружен, изменения не применены: '
+                    f'статус Approved. Для применения опубликуй и закрой '
+                    f'breakpoint через bp_modify_api.'
+                )
+                loaded_not_applied.append(item)
+            elif status == 'published':
+                item['message'] = (
+                    f'Breakpoint {bp_no} загружен, изменения не применены: '
+                    f'статус Published. Для применения закрой breakpoint '
+                    f'через bp_modify_api.'
+                )
+                loaded_not_applied.append(item)
+            else:
+                item['message'] = (
+                    f'Breakpoint {bp_no} загружен, изменения не применены: '
+                    f'статус {status}.'
+                )
+                loaded_not_applied.append(item)
+
+        return {
+            'applied_breakpoints': applied,
+            'loaded_not_applied_breakpoints': loaded_not_applied,
+            'failed_breakpoints': failed,
+            'summary': {
+                'applied': len(applied),
+                'loaded_not_applied': len(loaded_not_applied),
+                'failed': len(failed),
+            },
+        }
+
+    def get_file_status_data(
+        self,
+        file_id: str,
+    ) -> Tuple[Dict[str, Any], int]:
+        """Return file metadata, DAG progress and the actual BP report."""
+        response_data, status_code = super().get_file_status_data(file_id)
+        if status_code != 200:
+            return response_data, status_code
+
+        metadata = response_data['metadata']
+        dag_run_id = metadata.get('dag_run_id')
+
+        if not dag_run_id:
+            response_data['processing_status'] = 'not_triggered'
+            response_data['message'] = (
+                'DAG не был запущен. Загрузка и применение breakpoint '
+                'не выполнялись.'
+            )
+            return response_data, 200
+
+        dag_run, raw_results = self.get_airflow_task_result(
+            dag_run_id=dag_run_id,
+            task_id='load_bp_data',
+        )
+
+        if dag_run is None:
+            response_data.update({
+                'processing_status': 'unknown',
+                'dag_run_id': dag_run_id,
+                'message': (
+                    'Не удалось получить состояние обработки из Airflow. '
+                    'Повтори запрос статуса позже.'
+                ),
+            })
+            return response_data, 503
+
+        dag_state = str(dag_run.get('state') or 'unknown').lower()
+        response_data['dag_run_id'] = dag_run_id
+        response_data['processing_status'] = dag_state
+
+        load_results = raw_results
+        if isinstance(raw_results, str):
+            try:
+                load_results = json.loads(raw_results)
+            except json.JSONDecodeError:
+                logger.error(
+                    "Invalid JSON in load_bp_data XCom for DAG Run %s",
+                    dag_run_id,
+                )
+                load_results = None
+
+        if not isinstance(load_results, dict):
+            if dag_state == 'failed':
+                message = (
+                    'bp_etl_pipeline завершился с ошибкой. Детальный '
+                    'отчёт load_bp_data недоступен.'
+                )
+            elif dag_state == 'success':
+                message = (
+                    'bp_etl_pipeline завершён, но отчёт load_bp_data '
+                    'пока недоступен.'
+                )
+            else:
+                message = (
+                    'Файл обрабатывается. Результат по breakpoint пока '
+                    'недоступен.'
+                )
+
+            response_data['message'] = message
+            response_data['result_available'] = False
+            return response_data, 200
+
+        report = self._build_breakpoint_report(load_results)
+        response_data.update(report)
+        response_data['result_available'] = True
+
+        summary = report['summary']
+        if summary['failed']:
+            response_data['processing_status'] = 'completed_with_errors'
+        elif dag_state == 'success':
+            response_data['processing_status'] = 'success'
+
+        response_data['message'] = (
+            f"Обработка breakpoint завершена: применено — "
+            f"{summary['applied']}, только загружено без применения — "
+            f"{summary['loaded_not_applied']}, с ошибками — "
+            f"{summary['failed']}."
+        )
+        return response_data, 200
 
 
 # Singleton: keeps the file metadata store alive between requests
@@ -189,9 +364,9 @@ def upload_bp_excel():
     """
     Main endpoint for secure Breakpoint Excel file upload with streaming (no disk save).
 
-    The entire processing pipeline (validation, ClamAV scan, Excel content
-    validation, metadata storage, bp_etl_pipeline DAG trigger) is implemented
-    in BaseUploadAPI.process_upload().
+    BPUploadAPI.process_upload() extends the shared upload pipeline with
+    an asynchronous processing status and a status_url for retrieving the
+    final breakpoint application report.
 
     Returns:
         Response: JSON with:
@@ -200,6 +375,8 @@ def upload_bp_excel():
             - dag_triggered: Boolean indicating DAG trigger status
             - dag: DAG run response if successful
             - warning/dag_error: Optional warnings if DAG trigger fails
+            - processing_status: Initial asynchronous state ('running')
+            - status_url: URL for retrieving DAG progress and BP results
 
     HTTP Status:
         - 200: Complete success
@@ -252,12 +429,20 @@ def get_file_status(file_id: str):
     Returns:
         Response: JSON with:
             - file_id: Requested file ID
-            - exists: Always True (files are processed in memory)
-            - metadata: Complete metadata if file exists
+            - exists: Whether upload metadata is available
+            - metadata: File metadata including dag_run_id
+            - processing_status: queued/running/success/failed or
+              completed_with_errors
+            - applied_breakpoints: successfully loaded Closed breakpoints
+            - loaded_not_applied_breakpoints: Approved/Published breakpoints
+            - failed_breakpoints: breakpoints with loading errors
+            - summary: counters for each result category
+            - message: user-facing processing result
 
     HTTP Status:
-        - 200: Check completed
+        - 200: Current status or completed report returned
         - 404: File ID not found in metadata store
+        - 503: Airflow status temporarily unavailable
     """
     response_data, status_code = upload_api.get_file_status_data(file_id)
     return jsonify(response_data), status_code
