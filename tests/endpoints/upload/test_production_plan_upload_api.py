@@ -448,6 +448,7 @@ def test_health_returns_service_and_database_status(flask_client, fresh_api, mon
     body = response.get_json()
     assert body['status'] == 'healthy'
     assert body['service'] == 'Production Plan Upload API'
+    assert body['version'] == '1.0.0'
     assert body['dag_used'] is False
 
 
