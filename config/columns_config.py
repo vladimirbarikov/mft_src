@@ -208,6 +208,29 @@ BP PIPELINE CONFIGURATION (for bp_dag.py, bp_mapper.py, bp_loader.py)
         PART_AFTER_COLS; attributes are optional for the loader)
         - ADD, DELETE, UPDATE, REPLACE
 
+PRODUCTION PLAN UPLOAD CONFIGURATION:
+
+    PRODUCTION_PLAN_FIXED_COLUMNS: Maps fixed Excel headers in row 3
+        to internal field names. Model Code is used for ModelData lookup;
+        Model contains an abbreviated BOM product code for cross-validation.
+
+    PRODUCTION_PLAN_WORKSHOPS: Maps Excel sheet prefixes to workshop
+        codes and names. Only welding, painting and assembly are supported.
+
+    PRODUCTION_PLAN_EXPECTED_SHEETS: Twelve required monthly sheets:
+        workshop × flow direction (in/out) × line group (A/B).
+
+    PRODUCTION_PLAN_CONFIGURATION_ALIASES: Maps English and bilingual
+        Excel configuration values to CONFIGURATION_ENUM. Chinese trim
+        labels are presentation metadata and are never stored in the DB.
+
+    PRODUCTION_PLAN_BOM_PRODUCT_CODES: Maps abbreviated Model values
+        (A01, A08, B02...) to BOM_PRODUCT_CODE_ENUM.
+
+    PRODUCTION_PLAN_LOGICAL_KEY_FIELDS: Identifies a logical plan line
+        for versioning. Quantity, comments and daily values may change
+        between versions and are not part of the key.
+
 CHANGE CLASSIFICATION CONSTANTS
 
     CHANGE_DOMAINS: Change domains
@@ -308,11 +331,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.4.1
+Version: 2.5.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-17
+Last Modified: 2026-12-18
 License: MIT
 Status: Production
 """
@@ -875,6 +898,124 @@ PACKING_LIST_COLUMNS = (
 )
 PACKING_LIST_SHEET_NAME = '分箱'
 
+
+# ============================================================================
+# PRODUCTION PLAN UPLOAD — endpoints/upload/production_plan_upload_api.py
+# ============================================================================
+
+# Fixed headers in Excel row 3 -> internal field names.
+PRODUCTION_PLAN_FIXED_COLUMNS = {
+    'Batch': 'batch',
+    'Date': 'batch_date',
+    'Model': 'model_alias',
+    'Model Code': 'model_code',
+    'Engine': 'engine_code',
+    'Transmission': 'transmission',
+    'Configuration': 'configuration_raw',
+    'Quantity': 'quantity',
+    'Comment': 'comments',
+}
+
+PRODUCTION_PLAN_HEADER_ROW = 3
+PRODUCTION_PLAN_PERIOD_ROW = 4
+PRODUCTION_PLAN_FIRST_DATA_ROW = 9
+PRODUCTION_PLAN_FIRST_DAY_COLUMN = 10  # J: day 1
+PRODUCTION_PLAN_LAST_DAY_COLUMN = 40   # AN: day 31
+PRODUCTION_PLAN_TOTAL_COLUMN = 41      # AO: monthly formula total
+PRODUCTION_PLAN_TOTAL_HEADER = 'Total'
+
+# Rows 5–8 belong to another API and must never become plan records.
+PRODUCTION_PLAN_IGNORED_SUMMARY_ROWS = {
+    5: 'FACT (MES)',
+    6: 'PLAN',
+    7: 'CORRECTION',
+    8: 'TOTAL',
+}
+
+# Sheet prefix -> (workshop_code, workshop_name).
+PRODUCTION_PLAN_WORKSHOPS = {
+    'WELD': ('weld', 'welding'),
+    'PAINT': ('paint', 'painting'),
+    'AS': ('as', 'assembly'),
+}
+
+PRODUCTION_PLAN_FLOW_DIRECTIONS = ('in', 'out')
+PRODUCTION_PLAN_LINE_GROUPS = ('A', 'B')
+
+PRODUCTION_PLAN_EXPECTED_SHEETS = tuple(
+    f'{workshop}_{flow_direction}_{line_group}'
+    for workshop in PRODUCTION_PLAN_WORKSHOPS
+    for flow_direction in PRODUCTION_PLAN_FLOW_DIRECTIONS
+    for line_group in PRODUCTION_PLAN_LINE_GROUPS
+)
+
+PRODUCTION_PLAN_MONTHS = {
+    'january': 1,
+    'february': 2,
+    'march': 3,
+    'april': 4,
+    'may': 5,
+    'june': 6,
+    'july': 7,
+    'august': 8,
+    'september': 9,
+    'october': 10,
+    'november': 11,
+    'december': 12,
+}
+
+# Excel Model -> canonical BOM_PRODUCT_CODE_ENUM value.
+PRODUCTION_PLAN_BOM_PRODUCT_CODES = {
+    'A01': 'a01g-r-bom',
+    'A08': 'a08-r-bom',
+    'B02': 'b02-r-bom',
+    'B04': 'b04-r-bom',
+    'B06': 'b06-r-bom',
+    'B16': 'b16-r-bom',
+}
+
+# Keys are compared after trimming, whitespace normalization and casefold().
+# Only canonical English values reach ConfigurationData/ProductionPlanData.
+PRODUCTION_PLAN_CONFIGURATION_ALIASES = {
+    'comfort': 'comfort',
+    'comfort低配': 'comfort',
+    'elite': 'elite',
+    'elite中配': 'elite',
+    'elite低配': 'elite',
+    'tech plus': 'tech plus',
+    'tech plus顶配': 'tech plus',
+    'tech+': 'tech plus',
+    'tech+高配': 'tech plus',
+    'premium': 'premium',
+    'premium中配': 'premium',
+    'premium高配': 'premium',
+    's version': 's version',
+    's版 s version': 's version',
+    'no data': 'no data',
+}
+
+# TransmissionData.transmission is a string, not an ENUM.
+# These aliases cover values present in plan_fact_шаблон.xlsx.
+PRODUCTION_PLAN_TRANSMISSION_ALIASES = {
+    '4x2': '4x2',
+    '4x4': '4x4',
+    '6mt': '6MT',
+    '6mt两驱': '6MT',
+}
+
+# Natural identity of one logical plan line across upload versions.
+# quantity, comments and daily quantities are deliberately excluded.
+PRODUCTION_PLAN_LOGICAL_KEY_FIELDS = (
+    'batch',
+    'batch_date',
+    'workshop_id',
+    'flow_direction',
+    'line_group',
+    'model_id',
+    'configuration_id',
+    'engine_id',
+    'transmission_id',
+)
 
 # ============================================================================
 # CHANGE CLASSIFICATION CONSTANTS
