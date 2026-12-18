@@ -46,23 +46,25 @@
 #        GROUP 9:  Additional (adminer, grafana, flower, airflow-cli)
 #        GROUP 10: API Services (mft-upload-api, mft-display-api, bp-display-api,
 #                  part-history-api, mft-modify-api, bp-upload-api,
-#                  bp-interaction-api, bp-modify-api)
+#                  bp-interaction-api, bp-modify-api,
+#                  production-plan-upload-api)
 #
 # SERVICE URLS:
-#   - Airflow API:        http://localhost:8080
-#   - BP Display API:     http://localhost:5000
-#   - Part History API:   http://localhost:5001
-#   - MFT Upload API:     http://localhost:5002
-#   - MFT Display API:    http://localhost:5003
-#   - MFT Modify API:     http://localhost:5004
-#   - BP Upload API:      http://localhost:5005
-#   - BP Interaction API: http://localhost:5006
-#   - BP Modify API:      http://localhost:5007
-#   - Grafana:            http://localhost:3000
-#   - Prometheus:         http://localhost:9090
-#   - Loki:               http://localhost:3100
-#   - Adminer:            http://localhost:8081
-#   - Flower:             http://localhost:5555
+#   - Airflow API:                http://localhost:8080
+#   - BP Display API:             http://localhost:5000
+#   - Part History API:           http://localhost:5001
+#   - MFT Upload API:             http://localhost:5002
+#   - MFT Display API:            http://localhost:5003
+#   - MFT Modify API:             http://localhost:5004
+#   - BP Upload API:              http://localhost:5005
+#   - BP Interaction API:         http://localhost:5006
+#   - BP Modify API:              http://localhost:5007
+#   - Production Plan Upload API: http://localhost:5008
+#   - Grafana:                    http://localhost:3000
+#   - Prometheus:                 http://localhost:9090
+#   - Loki:                       http://localhost:3100
+#   - Adminer:                    http://localhost:8081
+#   - Flower:                     http://localhost:5555
 #
 # EXAMPLES:
 #   ./build.sh                              # Full build, interactive
@@ -72,6 +74,14 @@
 #   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
+#   3.5.0 - Added production-plan-upload-api service to GROUP 10:
+#         - Synchronous monthly production plan Excel upload on port 5008
+#           (endpoints/upload/production_plan_upload_api.py)
+#         - Depends on clamav, db_initializer and db; no airflow-apiserver
+#           dependency (direct database writes, no DAG triggers)
+#         - Requires PRODUCTION_PLAN_UPLOAD_API_PORT in .env (default 5008)
+#         - Removed obsolete mft-display-api Excel upload confirmation;
+#           the API can serve previously loaded database data
 #   3.4.0 - Added bp-interaction-api service to GROUP 10:
 #         - Interactive BP creation API on port 5006
 #           (endpoints/interaction/bp_interaction_api.py)
@@ -122,7 +132,7 @@ API_IMAGE="mft-api:3.12.3-slim"
 DB_INIT_IMAGE="mft-db-initializer:1.0.0"
 
 echo -e "${YELLOW}========================================${NC}"
-echo -e "${YELLOW}   MFT Project Build Script v3.4.0${NC}"
+echo -e "${YELLOW}   MFT Project Build Script v3.5.0${NC}"
 echo -e "${YELLOW}   Airflow 3.0.6${NC}"
 echo -e "${YELLOW}========================================${NC}"
 
@@ -496,6 +506,7 @@ create_containers_sequentially() {
         "bp-upload-api"
         "bp-interaction-api"
         "bp-modify-api"
+        "production-plan-upload-api"
     )
 
     # --profile debug: airflow-cli has a compose profile and is excluded
@@ -541,21 +552,6 @@ create_containers_sequentially() {
         if ask_confirmation " Create this group?" "y"; then
             for service in "${group_list[@]}"; do
                 echo -e "\n${BLUE} Creating container for: $service${NC}"
-
-                # Special handling for mft-display-api
-                if [ "$service" = "mft-display-api" ]; then
-                    echo -e "\n${PURPLE} IMPORTANT: Before creating mft-display-api container${NC}"
-                    echo -e "${PURPLE} You need to upload an Excel file through mft-upload-api first${NC}"
-                    echo -e "${PURPLE} The data from the Excel file must be processed and stored in the database${NC}"
-                    echo ""
-
-                    if ! ask_confirmation "Have you uploaded an Excel file and verified data is in the database?" "n"; then
-                        echo -e "${YELLOW} Skipping mft-display-api creation. You can create it later with:${NC}"
-                        echo -e "${YELLOW} ./build.sh --create-only mft-display-api${NC}"
-                        ((skipped++))
-                        continue
-                    fi
-                fi
 
                 # Check if container already exists
                 local container_name
@@ -780,20 +776,21 @@ check_prerequisites() {
 show_next_steps() {
     echo -e "\n${PURPLE} Available services:${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "  Airflow API:        ${GREEN}http://localhost:8080${NC}"
-    echo -e "  BP Display API:     ${GREEN}http://localhost:5000${NC}"
-    echo -e "  Part History API:   ${GREEN}http://localhost:5001${NC}"
-    echo -e "  MFT Upload API:     ${GREEN}http://localhost:5002${NC}"
-    echo -e "  MFT Display API:    ${GREEN}http://localhost:5003${NC}"
-    echo -e "  MFT Modify API:     ${GREEN}http://localhost:5004${NC}"
-    echo -e "  BP Upload API:      ${GREEN}http://localhost:5005${NC}"
-    echo -e "  BP Interaction API: ${GREEN}http://localhost:5006${NC}"
-    echo -e "  BP Modify API:      ${GREEN}http://localhost:5007${NC}"
-    echo -e "  Grafana:            ${GREEN}http://localhost:3000${NC} (admin/grafana)"
-    echo -e "  Prometheus:         ${GREEN}http://localhost:9090${NC}"
-    echo -e "  Loki:               ${GREEN}http://localhost:3100${NC}"
-    echo -e "  Adminer:            ${GREEN}http://localhost:8081${NC}"
-    echo -e "  Flower:             ${GREEN}http://localhost:5555${NC}"
+    echo -e "  Airflow API:                ${GREEN}http://localhost:8080${NC}"
+    echo -e "  BP Display API:             ${GREEN}http://localhost:5000${NC}"
+    echo -e "  Part History API:           ${GREEN}http://localhost:5001${NC}"
+    echo -e "  MFT Upload API:             ${GREEN}http://localhost:5002${NC}"
+    echo -e "  MFT Display API:            ${GREEN}http://localhost:5003${NC}"
+    echo -e "  MFT Modify API:             ${GREEN}http://localhost:5004${NC}"
+    echo -e "  BP Upload API:              ${GREEN}http://localhost:5005${NC}"
+    echo -e "  BP Interaction API:         ${GREEN}http://localhost:5006${NC}"
+    echo -e "  BP Modify API:              ${GREEN}http://localhost:5007${NC}"
+    echo -e "  Production Plan Upload API: ${GREEN}http://localhost:5008${NC}"
+    echo -e "  Grafana:                    ${GREEN}http://localhost:3000${NC} (admin/grafana)"
+    echo -e "  Prometheus:                 ${GREEN}http://localhost:9090${NC}"
+    echo -e "  Loki:                       ${GREEN}http://localhost:3100${NC}"
+    echo -e "  Adminer:                    ${GREEN}http://localhost:8081${NC}"
+    echo -e "  Flower:                     ${GREEN}http://localhost:5555${NC}"
 
     echo -e "\n${PURPLE} Useful commands:${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -808,6 +805,7 @@ show_next_steps() {
     echo -e "  Test bp-upload-api:                  ${GREEN}curl http://localhost:5005/api/bp/upload/health${NC}"
     echo -e "  Test bp-interaction-api:             ${GREEN}curl http://localhost:5006/api/bp/interaction/health${NC}"
     echo -e "  Test bp-modify-api:                  ${GREEN}curl http://localhost:5007/api/bp/modify/health${NC}"
+    echo -e "  Test production-plan-upload-api:     ${GREEN}curl http://localhost:5008/api/production-plan/upload/health${NC}"
     echo -e "  Test Loki:                           ${GREEN}curl http://localhost:3100/ready${NC}"
     echo -e "  Test Alloy:                          ${GREEN}curl http://localhost:12345/ready${NC}"
     echo -e "  Enter airflow apiserver:             ${GREEN}docker exec -it airflow_apiserver bash${NC}"
