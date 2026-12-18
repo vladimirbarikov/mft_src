@@ -33,6 +33,8 @@ DATABASE ENUM TYPES, MODELS AND TABLES:
         - no data - if no information about status.
     - FLOW_DIRECTION_ENUM:
         - in, out - Workshop flow direction (in / out).
+    - PRODUCTION_PLAN_LINE_GROUP_ENUM:
+        - A/B - Production line group from the Excel sheet name.
 
 2. CORE ENTITY TABLES:
     - supplier_data              - Information about component suppliers
@@ -187,10 +189,14 @@ STORED INFORMATION:
       The PostgreSQL role itself is managed by user_roles.py.
 
 13. PRODUCTION PLAN (production_plan_data, production_plan_day_data):
-    - One record per Excel line: batch, batch_date, workshop, model,
-      configuration, engine, transmission, quantity, comments, created_by
+    - One record per Excel line: batch, batch_date, workshop, flow_direction,
+      line_group, model, configuration, engine, transmission, quantity,
+      comments, created_by
+    - line_group identifies production line A/B from the Excel sheet name
     - Daily breakdown (day 1..31 in Excel) stored in production_plan_day_data
-      as separate rows: (plan_id, plan_date, planned_quantity, actual_quantity)
+      as separate rows: (plan_id, plan_date, planned_quantity)
+    - quantity is the full batch size; total_planned_quantity is the SQL-
+      computed monthly sum of daily planned quantities
     - NO hard allow-list of (model, configuration, engine, transmission):
       ProductionPlanData is the source of truth for which combinations exist.
       Application may warn about "new" combinations based on history.
@@ -325,7 +331,6 @@ DATABASE CONSTRAINTS SUMMARY:
         * engine displacement_cc > 0 (or NULL), power_hp > 0 (or NULL)
         * production_plan_data.quantity >= 0
         * production_plan_day_data.planned_quantity >= 0
-        * production_plan_day_data.actual_quantity >= 0 (or NULL)
     - Unique Constraints:
         * supplier_name_ch, supplier_name_en (each unique, at least one required)
         * (part_number, version_number) on part_data
@@ -353,23 +358,27 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.4.0
+Version: 2.5.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-12-14
+Last Modified: 2026-12-18
 License: MIT
 Status: Production
 """
 # Third-party imports
 from sqlalchemy import (
     CheckConstraint, Column, Computed, Date, DateTime, Enum as SqlEnum,
-    ForeignKey, func, Index, text, UniqueConstraint
+    ForeignKey, func, Index, select, text, UniqueConstraint
 )
 from sqlalchemy.types import (
     Boolean, Integer, LargeBinary, Numeric, String, SmallInteger, Text
 )
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.orm import (
+    column_property,
+    declarative_base,
+    relationship,
+)
 
 # Base class for tables (created by Base.metadata.create_all)
 Base = declarative_base()
@@ -421,6 +430,11 @@ BREAKPOINT_STATUS_ENUM = SqlEnum(
 FLOW_DIRECTION_ENUM = SqlEnum(
     'in', 'out',
     name='flow_direction'
+)
+
+PRODUCTION_PLAN_LINE_GROUP_ENUM = SqlEnum(
+    'A', 'B',
+    name='production_plan_line_group'
 )
 
 # ========== CORE ENTITY TABLES ==========
@@ -3183,6 +3197,7 @@ class ProductionPlanData(Base):
         Index('idx_plan_is_current', 'is_current'),
         Index('idx_plan_superseded_by', 'superseded_by_plan_id'),
         Index('idx_plan_flow_direction', 'flow_direction'),
+        Index('idx_plan_line_group', 'line_group'),
         Index(
             'idx_plan_workshop_flow_date',
             'workshop_id', 'flow_direction', 'batch_date'
@@ -3206,6 +3221,9 @@ class ProductionPlanData(Base):
             - batch_date: Date of this plan record (from Excel)
             - workshop_id: Workshop where the batch is produced
             - flow_direction: 'in' or 'out' - which workshop flow this line belongs to
+            - line_group: Production line group ('A' or 'B') parsed from
+              the Excel sheet name. Together with workshop and flow direction,
+              it identifies the source production line.
             - model_id: Vehicle model (includes bom_product_code + model_code)
             - configuration_id: Vehicle configuration (comfort, elite, ...)
             - engine_id: Engine used in the batch
@@ -3240,8 +3258,10 @@ class ProductionPlanData(Base):
             - Exactly one is_current = TRUE per plan_group_id (DB-enforced)
             - When a plan changes, the old version gets is_current = FALSE
               and superseded_by_plan_id pointing to the new version
-            - Total planned quantity per record must equal
-              SUM(ProductionPlanDayData.planned_quantity) - enforced in app layer
+            - quantity is the total number of vehicles in the batch and may
+              differ from the monthly sum of planned daily quantities
+            - total_planned_quantity is a read-only SQL column_property:
+              COALESCE(SUM(ProductionPlanDayData.planned_quantity), 0)
             - engine and transmission are independent dimensions
             - configuration_to_transmission is a SOFT reference table
             - Plans are never physically deleted without their day rows
@@ -3276,6 +3296,11 @@ class ProductionPlanData(Base):
         FLOW_DIRECTION_ENUM,
         nullable=False,
         comment="Workshop flow direction: 'in' or 'out'"
+    )
+    line_group = Column(
+        PRODUCTION_PLAN_LINE_GROUP_ENUM,
+        nullable=False,
+        comment="Production line group from the Excel sheet name: A or B"
     )
     model_id = Column(
         String(40),
@@ -3424,23 +3449,6 @@ class ProductionPlanData(Base):
     )
     # Properties
     @property
-    def total_planned_quantity(self):
-        """Sum of daily planned quantities for this record."""
-        return sum(day.planned_quantity for day in self.days) if self.days else 0
-
-    @property
-    def total_actual_quantity(self):
-        """Sum of daily actual quantities (where reported)."""
-        return sum(
-            (day.actual_quantity or 0) for day in self.days
-        ) if self.days else 0
-
-    @property
-    def is_consistent(self):
-        """Record quantity matches sum of daily planned quantities."""
-        return self.total_planned_quantity == self.quantity
-
-    @property
     def is_latest_version(self):
         """Alias for is_current for readability."""
         return self.is_current
@@ -3462,10 +3470,6 @@ class ProductionPlanDayData(Base):
         Index('idx_plan_day_created_by', 'created_by_user_id'),
         Index('idx_plan_day_updated_by', 'updated_by_user_id'),
         CheckConstraint('planned_quantity >= 0', name='chk_plan_day_planned'),
-        CheckConstraint(
-            'actual_quantity IS NULL OR actual_quantity >= 0',
-            name='chk_plan_day_actual'
-        ),
         {
             'comment': """
             PURPOSE: Daily breakdown of a production plan record
@@ -3475,16 +3479,16 @@ class ProductionPlanDayData(Base):
             - plan_id: Parent plan record (references production_plan_data)
             - plan_date: Calendar date of production
             - planned_quantity: Planned quantity for this date
-            - actual_quantity: Actual quantity reported for this date
             ---
             RELATIONSHIPS:
             - Many-to-One with: ProductionPlanData
             ---
             BUSINESS RULES:
             - One plan record has at most one row per date (uq_plan_day)
-            - The sum of planned_quantity across days should equal
-              ProductionPlanData.quantity (checked in application layer)
-            - actual_quantity is optional and filled after production
+            - The sum of planned_quantity across days is exposed as
+              ProductionPlanData.total_planned_quantity
+            - ProductionPlanData.quantity is the full batch size and is not
+              required to equal this monthly sum
             - Rows are deleted automatically when the parent record is deleted
             ---
             AUDIT:
@@ -3515,11 +3519,6 @@ class ProductionPlanDayData(Base):
         Integer,
         nullable=False,
         comment="Planned quantity for this date"
-    )
-    actual_quantity = Column(
-        Integer,
-        nullable=True,
-        comment="Actual quantity for this date (filled after production)"
     )
     # Audit fields
     created_at = Column(
@@ -3558,6 +3557,22 @@ class ProductionPlanDayData(Base):
         lazy='select'
     )
 
+# Read-only SQL-computed monthly total for each production plan.
+# This is not a PostgreSQL generated column: the SUM is evaluated by SQL
+# whenever the ORM field is loaded, so no stored value or trigger is needed.
+ProductionPlanData.total_planned_quantity = column_property(
+    select(
+        func.coalesce(
+            func.sum(ProductionPlanDayData.planned_quantity),
+            0
+        )
+    )
+    .where(
+        ProductionPlanDayData.plan_id == ProductionPlanData.plan_id
+    )
+    .correlate_except(ProductionPlanDayData)
+    .scalar_subquery()
+)
 
 # ========== AUDIT LOG TABLES ==========
 class AuditLogData(Base):
