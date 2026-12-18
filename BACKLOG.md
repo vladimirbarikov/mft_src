@@ -237,6 +237,11 @@ _2026-12-18_
   report formatting and normalized invalid ZIP archives to `ValueError`.
   Added regression tests for both scenarios.
 
+- [x] **Health endpoint reported incorrect service version**
+  (`endpoints/upload/production_plan_upload_api.py`, 2026-12-18) — 
+  corrected the reported version from 1.1.0 to 1.0.0
+  and added a regression assertion to the health endpoint test.
+
 _2026-12-17_
 - ✅ **BP changes were applied without respecting breakpoint status**
   (`dags/bp/bp_loader.py`, `dags/bp/bp_dag.py`,
