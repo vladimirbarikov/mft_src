@@ -421,7 +421,7 @@ class ProductionPlanUploadAPI(BaseUploadAPI):
         return {
             'status': 'healthy' if healthy else 'degraded',
             'service': self.SERVICE_NAME,
-            'version': '1.1.0',
+            'version': '1.0.0',
             'timestamp': datetime.now(MOSCOW_TZ).isoformat(),
             'environment': FLASK_ENV,
             'database': 'healthy' if healthy else 'unhealthy',
