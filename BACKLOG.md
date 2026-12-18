@@ -231,6 +231,12 @@ Legend:
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
 
+_2026-12-18_
+- ✅ **Production plan parser validation error handling**
+  (`endpoints/upload/production_plan_parser.py`) — fixed multiple-period
+  report formatting and normalized invalid ZIP archives to `ValueError`.
+  Added regression tests for both scenarios.
+
 _2026-12-17_
 - ✅ **BP changes were applied without respecting breakpoint status**
   (`dags/bp/bp_loader.py`, `dags/bp/bp_dag.py`,
