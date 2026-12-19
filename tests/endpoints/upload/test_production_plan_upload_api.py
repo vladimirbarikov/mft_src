@@ -14,11 +14,11 @@ Unit and Flask endpoint tests for production_plan_upload_api.
 Uses real ORM instances with a fake session and mocked parser results. No
 PostgreSQL, Airflow or ClamAV service is contacted.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, pytest, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-18
-Last Modified: 2026-12-18
+Last Modified: 2026-12-19
 License: MIT
 Status: Development
 """
@@ -68,8 +68,14 @@ class FakeQuery:
 class FakeResult:
     """Minimal ScalarResult replacement."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, on_unique=None):
         self._rows = rows
+        self._on_unique = on_unique
+
+    def unique(self):
+        if self._on_unique is not None:
+            self._on_unique()
+        return self
 
     def scalars(self):
         return self
@@ -91,6 +97,8 @@ class FakeSession:
         self.rollback_count = 0
         self.close_count = 0
         self.for_update_used = False
+        self.for_update_of = None
+        self.unique_models = set()
         self._next_plan_id = 1000
 
     def query(self, model):
@@ -99,8 +107,20 @@ class FakeSession:
     def execute(self, statement):
         model = statement.column_descriptions[0]['entity']
         if model is ProductionPlanData:
-            self.for_update_used = statement._for_update_arg is not None
-            return FakeResult(self.current)
+            for_update_arg = statement._for_update_arg
+            self.for_update_used = for_update_arg is not None
+            self.for_update_of = (
+                for_update_arg.of if for_update_arg is not None else None
+            )
+            return FakeResult(
+                self.current,
+                lambda: self.unique_models.add(model),
+            )
+        if model is WorkshopData:
+            return FakeResult(
+                self.references.get(model, []),
+                lambda: self.unique_models.add(model),
+            )
         return FakeResult(self.references.get(model, []))
 
     def add(self, instance):
@@ -334,6 +354,10 @@ def test_prepare_and_store_insert_plan_and_days():
 
     assert not service.errors
     assert session.for_update_used is True
+    assert [
+        table.name for table in session.for_update_of or []
+    ] == [ProductionPlanData.__tablename__]
+    assert ProductionPlanData in session.unique_models
     assert rows[0]['upload']['action'] == 'insert'
     assert rows[0]['status'] == 'loaded'
     assert days_loaded == 2
@@ -348,6 +372,15 @@ def test_prepare_and_store_insert_plan_and_days():
     assert plans[0].is_current is True
     assert plans[0].line_group == 'A'
     assert all(day.plan_id == plans[0].plan_id for day in days)
+
+
+def test_prepare_uses_unique_for_joined_workshop_lines():
+    session = FakeSession(_references())
+    service = ProductionPlanService(session)
+
+    service.prepare([_parsed_row()])
+
+    assert WorkshopData in session.unique_models
 
 
 def test_reupload_creates_next_version_and_supersedes_current():
@@ -448,7 +481,7 @@ def test_health_returns_service_and_database_status(flask_client, fresh_api, mon
     body = response.get_json()
     assert body['status'] == 'healthy'
     assert body['service'] == 'Production Plan Upload API'
-    assert body['version'] == '1.0.0'
+    assert body['version'] == '1.0.1'
     assert body['dag_used'] is False
 
 
