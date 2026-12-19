@@ -31,11 +31,11 @@ Versioning:
     Re-upload creates the next version in the same plan_group_id and supersedes
     the previous current version. quantity, comments and daily values may change.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-18
-Last Modified: 2026-12-18
+Last Modified: 2026-12-19
 License: MIT
 Status: Development
 """
@@ -88,6 +88,7 @@ from endpoints.modify.base_modify_api import (
     create_modify_app,
     get_db_session,
     get_engine,
+    limiter,
     rate_limit,
 )
 from endpoints.upload.base_upload_api import BaseUploadAPI
@@ -162,7 +163,7 @@ class ProductionPlanService(BaseModifyService):
             select(WorkshopData).where(
                 WorkshopData.workshop_code.in_(workshop_codes)
             )
-        ).scalars().all()
+        ).unique().scalars().all()
         workshop_map = {item.workshop_code: item for item in workshops}
         model_map = {
             item.model_code.upper(): item
@@ -219,8 +220,10 @@ class ProductionPlanService(BaseModifyService):
             ProductionPlanData.workshop_id.in_(workshop_ids),
         )
         if for_update:
-            statement = statement.with_for_update()
-        current_plans = self.session.execute(statement).scalars().all()
+            statement = statement.with_for_update(of=ProductionPlanData)
+        current_plans = self.session.execute(
+            statement
+        ).unique().scalars().all()
         current_map = {
             self._logical_key({
                 'batch': plan.batch,
@@ -421,7 +424,7 @@ class ProductionPlanUploadAPI(BaseUploadAPI):
         return {
             'status': 'healthy' if healthy else 'degraded',
             'service': self.SERVICE_NAME,
-            'version': '1.0.0',
+            'version': '1.0.1',
             'timestamp': datetime.now(MOSCOW_TZ).isoformat(),
             'environment': FLASK_ENV,
             'database': 'healthy' if healthy else 'unhealthy',
@@ -638,6 +641,7 @@ def get_file_status(file_id: str):
 
 
 @production_plan_upload_bp.route('/health', methods=['GET'])
+@limiter.exempt
 def health_check():
     """Return service, database and ClamAV health."""
     try:
