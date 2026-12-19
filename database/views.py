@@ -38,6 +38,11 @@ KEY VIEWS:
         - Aggregated monthly statistics
         - Used for dashboards and analytics
 
+    8. v_production_plan_display:
+        - One denormalized row per production-plan day
+        - Plan attributes, reference data and version metadata
+        - Used for monthly and current-version yearly plan displays
+
 PRIMARY KEY STRATEGY:
     PostgreSQL views do not have primary keys by definition. SQLAlchemy ORM
     requires each mapped class to declare a primary key column.
@@ -81,11 +86,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-VERSION: 1.3.0
+VERSION: 1.4.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-14
+Last Modified: 2026-12-19
 License: MIT
 Status: Production
 """
@@ -96,7 +101,7 @@ from typing import Optional
 # Third-party imports
 from sqlalchemy import (
     Column, String, Integer, Numeric, SmallInteger, Boolean,
-    DateTime, Text, text
+    Date, DateTime, Text, text
 )
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -569,6 +574,42 @@ ORDER BY month DESC, breakpoint_count DESC;
 """
 
 
+# View 8: Production Plan Display (one row per plan_day_id -> natural PK)
+# Only planned quantities are exposed. Actual values and statistical Excel rows
+# are intentionally outside this read model.
+VIEW_PRODUCTION_PLAN_DISPLAY_SQL = """
+CREATE OR REPLACE VIEW v_production_plan_display AS
+SELECT
+    d.plan_day_id,
+    p.plan_id,
+    p.plan_group_id,
+    p.version_number,
+    p.is_current,
+    p.batch,
+    p.batch_date,
+    w.workshop_code,
+    p.flow_direction,
+    p.line_group,
+    m.bom_product_code,
+    m.model_code,
+    c.configuration,
+    e.engine_code,
+    t.transmission,
+    p.quantity,
+    p.comments,
+    d.plan_date,
+    d.planned_quantity
+FROM production_plan_day_data d
+JOIN production_plan_data p ON p.plan_id = d.plan_id
+JOIN workshop_data w ON w.workshop_id = p.workshop_id
+JOIN model_data m ON m.model_id = p.model_id
+JOIN configuration_data c ON c.configuration_id = p.configuration_id
+JOIN engine_data e ON e.engine_id = p.engine_id
+JOIN transmission_data t ON t.transmission_id = p.transmission_id
+ORDER BY p.plan_id, d.plan_date;
+"""
+
+
 # ============================================================================
 # SQLALCHEMY ORM MAPPINGS FOR VIEWS
 # ============================================================================
@@ -843,6 +884,37 @@ class PartsByBreakpointView(ViewBase):
     action_type = Column(String(20))
 
 
+class ProductionPlanDisplayView(ViewBase):
+    """
+    ORM mapping for v_production_plan_display view.
+
+    Provides one denormalized row per production-plan day, including plan
+    attributes, reference data and version metadata for display queries.
+    """
+    __tablename__ = 'v_production_plan_display'
+    __table_args__ = {'info': {'is_view': True}}
+
+    plan_day_id = Column(String(40), primary_key=True)
+    plan_id = Column(String(40))
+    plan_group_id = Column(String(40))
+    version_number = Column(Integer)
+    is_current = Column(Boolean)
+    batch = Column(String(20))
+    batch_date = Column(Date)
+    workshop_code = Column(String(20))
+    flow_direction = Column(String(3))
+    line_group = Column(String(1))
+    bom_product_code = Column(String(20))
+    model_code = Column(String(20))
+    configuration = Column(String(20))
+    engine_code = Column(String(20))
+    transmission = Column(String(20))
+    quantity = Column(Integer)
+    comments = Column(Text)
+    plan_date = Column(Date)
+    planned_quantity = Column(Integer)
+
+
 class BreakpointChangesSummaryView(ViewBase):
     """
     ORM mapping for v_breakpoint_changes_summary view.
@@ -875,6 +947,7 @@ VIEW_DEFINITIONS = {
     'v_breakpoint_details': VIEW_BREAKPOINT_DETAILS_SQL,
     'v_parts_by_breakpoint': VIEW_PARTS_BY_BREAKPOINT_SQL,
     'v_breakpoint_changes_summary': VIEW_BREAKPOINT_CHANGES_SUMMARY_SQL,
+    'v_production_plan_display': VIEW_PRODUCTION_PLAN_DISPLAY_SQL,
 }
 
 # Views that require materialization (for future use)
@@ -1181,6 +1254,7 @@ __all__ = [
     'BreakpointDetailsView',
     'PartsByBreakpointView',
     'BreakpointChangesSummaryView',
+    'ProductionPlanDisplayView',
 
     # Functions
     'create_views',
