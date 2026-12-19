@@ -16,11 +16,11 @@ The BaseDisplayAPI class is designed to be inherited by specific display APIs:
     - BPDisplayAPI: Breakpoint history and information
     - PartHistoryAPI: Part change history
 
-Version: 1.1.0
+Version: 1.1.1
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-08
+Last Modified: 2026-12-19
 License: MIT
 Status: Development
 """
@@ -572,7 +572,7 @@ class BaseDisplayAPI:
             file_path = temp_dir / filename
 
             # Create Polars DataFrame
-            df = pl.DataFrame(data)
+            df = pl.DataFrame(data, infer_schema_length=None)
 
             # Export to Excel
             df.write_excel(
