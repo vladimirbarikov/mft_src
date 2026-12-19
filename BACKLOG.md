@@ -13,6 +13,13 @@ Legend:
 
 ## 🔴 Critical
 
+- [ ] **ClamAV is unavailable while antivirus scanning is mandatory**
+(`docker-compose.yml`, `config/clamav_service.py`, 2026-12-19) —
+`production-plan-upload-api` reports `clamav_available:false`,
+and the current upload flow skips scanning when ClamAV is unavailable.
+Reconfigure ClamAV or replace the antivirus service;
+uploads must fail closed until a working scanner is available.
+
 - [ ] **Before production: rotate all secrets** — THIS IS A
   DEPLOY-TIME requirement, separate from the dev rotation completed
   on 2026-12-12. Production uses its own `.env`, its own docker
