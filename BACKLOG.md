@@ -230,6 +230,21 @@ Legend:
 ---
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
+_2026-12-19_
+- ✅ **Workshop eager loading failed during production plan preview**
+  (`endpoints/upload/production_plan_upload_api.py`, 2026-12-19) —
+  added unique result handling for joined eager workshop lines
+  and current production plans; added regression coverage.
+
+- ✅ **Docker health checks exhausted the API rate limit**
+  (`endpoints/upload/production_plan_upload_api.py`, 2026-12-19) —
+  exempted the health endpoint from rate limiting;
+  verified 60 consecutive internal health checks with HTTP 200.
+
+- ✅ **Production plan upload attempted to lock nullable outer joins**
+  (`endpoints/upload/production_plan_upload_api.py`, 2026-12-19) —
+  scoped FOR UPDATE to production_plan_data only and
+  added a regression assertion for the lock target.
 
 _2026-12-18_
 - ✅ **Production plan parser validation error handling**
