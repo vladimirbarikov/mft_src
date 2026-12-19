@@ -231,6 +231,20 @@ PRODUCTION PLAN UPLOAD CONFIGURATION:
         for versioning. Quantity, comments and daily values may change
         between versions and are not part of the key.
 
+PRODUCTION PLAN DISPLAY CONFIGURATION:
+
+    PRODUCTION_PLAN_SHEET_DEFINITIONS: Sheet names and their workshop,
+        flow-direction and line-group metadata, derived from upload constants.
+
+    PRODUCTION_PLAN_MONTH_NAMES / PRODUCTION_PLAN_MONTH_NAMES_RU:
+        English and Russian display names in calendar order.
+
+    PRODUCTION_PLAN_MONTH_ALIASES: Numeric, abbreviated, English and Russian
+        month inputs accepted by the display API.
+
+    PRODUCTION_PLAN_YEAR_PERIOD_ALIASES: Inputs selecting the thirteen-month
+        yearly view (previous December plus the requested year).
+
 CHANGE CLASSIFICATION CONSTANTS
 
     CHANGE_DOMAINS: Change domains
@@ -331,11 +345,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.5.0
+Version: 2.6.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-18
+Last Modified: 2026-12-19
 License: MIT
 Status: Production
 """
@@ -1016,6 +1030,50 @@ PRODUCTION_PLAN_LOGICAL_KEY_FIELDS = (
     'engine_id',
     'transmission_id',
 )
+
+# ============================================================================
+# PRODUCTION PLAN DISPLAY — endpoints/display/production_plan_display_api.py
+# ============================================================================
+
+# (sheet_name, workshop_code, flow_direction, line_group).
+PRODUCTION_PLAN_SHEET_DEFINITIONS = tuple(
+    (f'{workshop}_{flow_direction}_{line_group}',
+     workshop, flow_direction, line_group)
+    for workshop in PRODUCTION_PLAN_WORKSHOPS
+    for flow_direction in PRODUCTION_PLAN_FLOW_DIRECTIONS
+    for line_group in PRODUCTION_PLAN_LINE_GROUPS
+)
+
+PRODUCTION_PLAN_MONTH_NAMES = (
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+)
+PRODUCTION_PLAN_MONTH_NAMES_RU = (
+    'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+    'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
+)
+PRODUCTION_PLAN_MONTH_ALIASES = {
+    alias: number
+    for number, names in enumerate((
+        ('january', 'jan', 'январь', 'января'),
+        ('february', 'feb', 'февраль', 'февраля'),
+        ('march', 'mar', 'март', 'марта'),
+        ('april', 'apr', 'апрель', 'апреля'),
+        ('may', 'май', 'мая'),
+        ('june', 'jun', 'июнь', 'июня'),
+        ('july', 'jul', 'июль', 'июля'),
+        ('august', 'aug', 'август', 'августа'),
+        ('september', 'sep', 'сентябрь', 'сентября'),
+        ('october', 'oct', 'октябрь', 'октября'),
+        ('november', 'nov', 'ноябрь', 'ноября'),
+        ('december', 'dec', 'декабрь', 'декабря'),
+    ), start=1)
+    for alias in names
+}
+PRODUCTION_PLAN_YEAR_PERIOD_ALIASES = {
+    'all', 'year', 'fullyear', 'год', 'весьгод', 'весь год',
+}
+
 
 # ============================================================================
 # CHANGE CLASSIFICATION CONSTANTS
