@@ -238,6 +238,11 @@ uploads must fail closed until a working scanner is available.
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
 _2026-12-19_
+- ✅ **Polars export failed on sparse columns beyond 100 rows**
+  (`endpoints/display/base_display_api.py`, 2026-12-19) — 
+  fixed in v1.1.1: `infer_schema_length=None`;
+  a regression test with a numeric value has been added after the first 100 empty lines.
+
 - ✅ **Workshop eager loading failed during production plan preview**
   (`endpoints/upload/production_plan_upload_api.py`, 2026-12-19) —
   added unique result handling for joined eager workshop lines
