@@ -921,6 +921,27 @@ services:
       retries: 3
       start_period: 30s
 
+  production-plan-display-api:
+    <<: *api-common
+    container_name: production_plan_display_api
+    environment:
+      <<: *api-env
+      PRODUCTION_PLAN_DISPLAY_API_PORT: ${PRODUCTION_PLAN_DISPLAY_API_PORT:-5010}
+    command: python /app/endpoints/display/production_plan_display_api.py
+    ports:
+      - "5010:5010"
+    depends_on:
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5010/api/production-plan/display/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   clamav:
     image: clamav/clamav:1.5.1
     container_name: clamav
