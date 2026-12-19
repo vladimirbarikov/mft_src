@@ -47,7 +47,7 @@
 #        GROUP 10: API Services (mft-upload-api, mft-display-api, bp-display-api,
 #                  part-history-api, mft-modify-api, bp-upload-api,
 #                  bp-interaction-api, bp-modify-api,
-#                  production-plan-upload-api)
+#                  production-plan-upload-api, production-plan-modify-api)
 #
 # SERVICE URLS:
 #   - Airflow API:                http://localhost:8080
@@ -60,6 +60,7 @@
 #   - BP Interaction API:         http://localhost:5006
 #   - BP Modify API:              http://localhost:5007
 #   - Production Plan Upload API: http://localhost:5008
+#   - Production Plan Modify API: http://localhost:5009
 #   - Grafana:                    http://localhost:3000
 #   - Prometheus:                 http://localhost:9090
 #   - Loki:                       http://localhost:3100
@@ -74,6 +75,11 @@
 #   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
+#   3.6.0 - Added production-plan-modify-api service to GROUP 10:
+#         - Versioned production plan modification on port 5009
+#           (endpoints/modify/production_plan_modify_api.py)
+#         - Depends on db_initializer and db; no Airflow or ClamAV dependency
+#         - Requires PRODUCTION_PLAN_MODIFY_API_PORT in .env (default 5009)
 #   3.5.0 - Added production-plan-upload-api service to GROUP 10:
 #         - Synchronous monthly production plan Excel upload on port 5008
 #           (endpoints/upload/production_plan_upload_api.py)
@@ -132,7 +138,7 @@ API_IMAGE="mft-api:3.12.3-slim"
 DB_INIT_IMAGE="mft-db-initializer:1.0.0"
 
 echo -e "${YELLOW}========================================${NC}"
-echo -e "${YELLOW}   MFT Project Build Script v3.5.0${NC}"
+echo -e "${YELLOW}   MFT Project Build Script v3.6.0${NC}"
 echo -e "${YELLOW}   Airflow 3.0.6${NC}"
 echo -e "${YELLOW}========================================${NC}"
 
@@ -507,6 +513,7 @@ create_containers_sequentially() {
         "bp-interaction-api"
         "bp-modify-api"
         "production-plan-upload-api"
+        "production-plan-modify-api"
     )
 
     # --profile debug: airflow-cli has a compose profile and is excluded
@@ -786,6 +793,7 @@ show_next_steps() {
     echo -e "  BP Interaction API:         ${GREEN}http://localhost:5006${NC}"
     echo -e "  BP Modify API:              ${GREEN}http://localhost:5007${NC}"
     echo -e "  Production Plan Upload API: ${GREEN}http://localhost:5008${NC}"
+    echo -e "  Production Plan Modify API: ${GREEN}http://localhost:5009${NC}"
     echo -e "  Grafana:                    ${GREEN}http://localhost:3000${NC} (admin/grafana)"
     echo -e "  Prometheus:                 ${GREEN}http://localhost:9090${NC}"
     echo -e "  Loki:                       ${GREEN}http://localhost:3100${NC}"
@@ -806,6 +814,7 @@ show_next_steps() {
     echo -e "  Test bp-interaction-api:             ${GREEN}curl http://localhost:5006/api/bp/interaction/health${NC}"
     echo -e "  Test bp-modify-api:                  ${GREEN}curl http://localhost:5007/api/bp/modify/health${NC}"
     echo -e "  Test production-plan-upload-api:     ${GREEN}curl http://localhost:5008/api/production-plan/upload/health${NC}"
+    echo -e "  Test production-plan-modify-api:     ${GREEN}curl http://localhost:5009/api/production-plan/modify/health${NC}"
     echo -e "  Test Loki:                           ${GREEN}curl http://localhost:3100/ready${NC}"
     echo -e "  Test Alloy:                          ${GREEN}curl http://localhost:12345/ready${NC}"
     echo -e "  Enter airflow apiserver:             ${GREEN}docker exec -it airflow_apiserver bash${NC}"
