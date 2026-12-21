@@ -46,7 +46,7 @@
 #        GROUP 9:  Additional (adminer, grafana, flower, airflow-cli)
 #        GROUP 10: API Services (mft-upload-api, mft-display-api, bp-display-api,
 #                  part-history-api, mft-modify-api, bp-upload-api,
-#                  bp-interaction-api, bp-modify-api,
+#                  bp-interaction-api, bp-modify-api, bp-check-list-upload-api,
 #                  production-plan-upload-api, production-plan-modify-api,
 #                  production-plan-display-api)
 #
@@ -60,6 +60,7 @@
 #   - BP Upload API:               http://localhost:5005
 #   - BP Interaction API:          http://localhost:5006
 #   - BP Modify API:               http://localhost:5007
+#   - BP Checklist Upload API:     http://localhost:5011
 #   - Production Plan Upload API:  http://localhost:5008
 #   - Production Plan Modify API:  http://localhost:5009
 #   - Production Plan Display API: http://localhost:5010
@@ -77,6 +78,11 @@
 #   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
+#   3.8.0 - Added bp-check-list-upload-api service to GROUP 10:
+#         - Breakpoint checklist search and transactional persistence on port 5011
+#           (endpoints/upload/bp_check_list_upload_api.py)
+#         - Depends on db_initializer and db; no Airflow or ClamAV dependency
+#         - Requires BP_CHECK_LIST_UPLOAD_API_PORT in .env (default 5011)
 #   3.7.0 - Added production-plan-display-api service to GROUP 10:
 #         - Read-only monthly production plan display on port 5010
 #           (endpoints/display/production_plan_display_api.py)
@@ -145,7 +151,7 @@ API_IMAGE="mft-api:3.12.3-slim"
 DB_INIT_IMAGE="mft-db-initializer:1.0.0"
 
 echo -e "${YELLOW}========================================${NC}"
-echo -e "${YELLOW}   MFT Project Build Script v3.7.0${NC}"
+echo -e "${YELLOW}   MFT Project Build Script v3.8.0${NC}"
 echo -e "${YELLOW}   Airflow 3.0.6${NC}"
 echo -e "${YELLOW}========================================${NC}"
 
@@ -519,6 +525,7 @@ create_containers_sequentially() {
         "bp-upload-api"
         "bp-interaction-api"
         "bp-modify-api"
+        "bp-check-list-upload-api"
         "production-plan-upload-api"
         "production-plan-modify-api"
         "production-plan-display-api"
@@ -791,23 +798,24 @@ check_prerequisites() {
 show_next_steps() {
     echo -e "\n${PURPLE} Available services:${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "  Airflow API:                ${GREEN}http://localhost:8080${NC}"
-    echo -e "  BP Display API:             ${GREEN}http://localhost:5000${NC}"
-    echo -e "  Part History API:           ${GREEN}http://localhost:5001${NC}"
-    echo -e "  MFT Upload API:             ${GREEN}http://localhost:5002${NC}"
-    echo -e "  MFT Display API:            ${GREEN}http://localhost:5003${NC}"
-    echo -e "  MFT Modify API:             ${GREEN}http://localhost:5004${NC}"
-    echo -e "  BP Upload API:              ${GREEN}http://localhost:5005${NC}"
-    echo -e "  BP Interaction API:         ${GREEN}http://localhost:5006${NC}"
-    echo -e "  BP Modify API:              ${GREEN}http://localhost:5007${NC}"
-    echo -e "  Production Plan Upload API: ${GREEN}http://localhost:5008${NC}"
-    echo -e "  Production Plan Modify API: ${GREEN}http://localhost:5009${NC}"
+    echo -e "  Airflow API:                 ${GREEN}http://localhost:8080${NC}"
+    echo -e "  BP Display API:              ${GREEN}http://localhost:5000${NC}"
+    echo -e "  Part History API:            ${GREEN}http://localhost:5001${NC}"
+    echo -e "  MFT Upload API:              ${GREEN}http://localhost:5002${NC}"
+    echo -e "  MFT Display API:             ${GREEN}http://localhost:5003${NC}"
+    echo -e "  MFT Modify API:              ${GREEN}http://localhost:5004${NC}"
+    echo -e "  BP Upload API:               ${GREEN}http://localhost:5005${NC}"
+    echo -e "  BP Interaction API:          ${GREEN}http://localhost:5006${NC}"
+    echo -e "  BP Modify API:               ${GREEN}http://localhost:5007${NC}"
+    echo -e "  BP Checklist Upload API:     ${GREEN}http://localhost:5011${NC}"
+    echo -e "  Production Plan Upload API:  ${GREEN}http://localhost:5008${NC}"
+    echo -e "  Production Plan Modify API:  ${GREEN}http://localhost:5009${NC}"
     echo -e "  Production Plan Display API: ${GREEN}http://localhost:5010${NC}"
-    echo -e "  Grafana:                    ${GREEN}http://localhost:3000${NC} (admin/grafana)"
-    echo -e "  Prometheus:                 ${GREEN}http://localhost:9090${NC}"
-    echo -e "  Loki:                       ${GREEN}http://localhost:3100${NC}"
-    echo -e "  Adminer:                    ${GREEN}http://localhost:8081${NC}"
-    echo -e "  Flower:                     ${GREEN}http://localhost:5555${NC}"
+    echo -e "  Grafana:                     ${GREEN}http://localhost:3000${NC} (admin/grafana)"
+    echo -e "  Prometheus:                  ${GREEN}http://localhost:9090${NC}"
+    echo -e "  Loki:                        ${GREEN}http://localhost:3100${NC}"
+    echo -e "  Adminer:                     ${GREEN}http://localhost:8081${NC}"
+    echo -e "  Flower:                      ${GREEN}http://localhost:5555${NC}"
 
     echo -e "\n${PURPLE} Useful commands:${NC}"
     echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -822,6 +830,7 @@ show_next_steps() {
     echo -e "  Test bp-upload-api:                  ${GREEN}curl http://localhost:5005/api/bp/upload/health${NC}"
     echo -e "  Test bp-interaction-api:             ${GREEN}curl http://localhost:5006/api/bp/interaction/health${NC}"
     echo -e "  Test bp-modify-api:                  ${GREEN}curl http://localhost:5007/api/bp/modify/health${NC}"
+    echo -e "  Test bp-check-list-upload-api:       ${GREEN}curl http://localhost:5011/api/bp/checklist/health${NC}"
     echo -e "  Test production-plan-upload-api:     ${GREEN}curl http://localhost:5008/api/production-plan/upload/health${NC}"
     echo -e "  Test production-plan-modify-api:     ${GREEN}curl http://localhost:5009/api/production-plan/modify/health${NC}"
     echo -e "  Test production-plan-display-api:    ${GREEN}curl http://localhost:5010/api/production-plan/display/health${NC}"
