@@ -75,7 +75,7 @@ load_dotenv(dotenv_path=env_path)
 # Local imports
 from config import get_logger
 from endpoints.auth import jwt_required, role_required, ROLES
-from endpoints.upload.base_upload_api import BaseUploadAPI
+from endpoints.base_upload_api import BaseUploadAPI
 
 # Logger setup
 logger = get_logger(__name__)

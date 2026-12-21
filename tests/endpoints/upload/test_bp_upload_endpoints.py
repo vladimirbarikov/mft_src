@@ -115,11 +115,11 @@ def _fake_response(status_code, json_body=None, text=''):
 def _setup_happy_mocks(monkeypatch, dag_success=True):
     """ClamAV clean + Airflow token + DAG response."""
     monkeypatch.setattr(
-        'endpoints.upload.base_upload_api.clamav_scanner.is_available',
+        'endpoints.base_upload_api.clamav_scanner.is_available',
         lambda: True,
     )
     monkeypatch.setattr(
-        'endpoints.upload.base_upload_api.clamav_scanner.scan_stream',
+        'endpoints.base_upload_api.clamav_scanner.scan_stream',
         lambda *_a, **_kw: (True, 'clean'),
     )
 
@@ -135,7 +135,7 @@ def _setup_happy_mocks(monkeypatch, dag_success=True):
         return token_resp if 'auth/token' in url else dag_resp
 
     monkeypatch.setattr(
-        'endpoints.upload.base_upload_api.requests.post', fake_post
+        'endpoints.base_upload_api.requests.post', fake_post
     )
 
 

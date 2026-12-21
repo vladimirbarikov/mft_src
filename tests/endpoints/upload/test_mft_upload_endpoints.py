@@ -108,11 +108,11 @@ def _fake_response(status_code, json_body=None, text=''):
 def _setup_happy_mocks(monkeypatch, dag_success=True):
     """ClamAV clean + Airflow token + DAG response."""
     monkeypatch.setattr(
-        'endpoints.upload.base_upload_api.clamav_scanner.is_available',
+        'endpoints.base_upload_api.clamav_scanner.is_available',
         lambda: True,
     )
     monkeypatch.setattr(
-        'endpoints.upload.base_upload_api.clamav_scanner.scan_stream',
+        'endpoints.base_upload_api.clamav_scanner.scan_stream',
         lambda *_a, **_kw: (True, 'clean'),
     )
 
@@ -122,11 +122,11 @@ def _setup_happy_mocks(monkeypatch, dag_success=True):
     else:
         dag_resp = _fake_response(500, text='boom')
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, **_kwargs):
         return token_resp if 'auth/token' in url else dag_resp
 
     monkeypatch.setattr(
-        'endpoints.upload.base_upload_api.requests.post', fake_post
+        'endpoints.base_upload_api.requests.post', fake_post
     )
 
 
@@ -187,6 +187,7 @@ def test_file_status_without_token_returns_401(upload_client):
 def test_upload_happy_path(
     upload_client, auth_editor_headers, fresh_upload_api, monkeypatch
 ):
+    del fresh_upload_api
     _setup_happy_mocks(monkeypatch, dag_success=True)
     r = _post_xlsx(upload_client, auth_editor_headers)
     assert r.status_code == 200
@@ -200,6 +201,7 @@ def test_upload_happy_path(
 def test_upload_dag_failure_returns_207(
     upload_client, auth_editor_headers, fresh_upload_api, monkeypatch
 ):
+    del fresh_upload_api
     _setup_happy_mocks(monkeypatch, dag_success=False)
     r = _post_xlsx(upload_client, auth_editor_headers)
     assert r.status_code == 207
@@ -211,6 +213,7 @@ def test_upload_dag_failure_returns_207(
 def test_upload_wrong_sheet_name_returns_400(
     upload_client, auth_editor_headers, fresh_upload_api, monkeypatch
 ):
+    del fresh_upload_api
     _setup_happy_mocks(monkeypatch)
     r = _post_xlsx(
         upload_client, auth_editor_headers,
@@ -224,6 +227,7 @@ def test_upload_no_file_field_returns_400(
     upload_client, auth_editor_headers, fresh_upload_api
 ):
     """POST with auth but no multipart file -> 'No file provided'."""
+    del fresh_upload_api
     r = upload_client.post(
         '/api/mft/upload/upload-mft-excel',
         headers=auth_editor_headers,
@@ -252,6 +256,7 @@ def test_get_file_info_found(
 def test_get_file_info_not_found(
     upload_client, auth_admin_headers, fresh_upload_api
 ):
+    del fresh_upload_api
     r = upload_client.get(
         '/api/mft/upload/file/nonexistent',
         headers=auth_admin_headers,
@@ -276,6 +281,7 @@ def test_get_file_status_found(
 def test_get_file_status_not_found(
     upload_client, auth_admin_headers, fresh_upload_api
 ):
+    del fresh_upload_api
     r = upload_client.get(
         '/api/mft/upload/file/nonexistent/status',
         headers=auth_admin_headers,

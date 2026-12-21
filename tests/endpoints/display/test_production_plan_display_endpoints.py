@@ -22,7 +22,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from endpoints.auth import ADMIN_ROLE, VIEWER_ROLE, generate_token
-from endpoints.modify.base_modify_api import limiter
+from endpoints.base_modify_api import limiter
 import endpoints.display.production_plan_display_api as api_module
 
 

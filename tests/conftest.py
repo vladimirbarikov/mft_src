@@ -45,6 +45,8 @@ def pytest_configure(config):
     Pylance's module-level analysis clean. `config` is required by the
     pytest hookspec even though we do not use it.
     """
+    del config
+
     def _no_db_connection(*_args, **_kwargs):
         """No-op stand-in for connect_to_database() during tests."""
         return None
@@ -67,7 +69,7 @@ def pytest_configure(config):
     # endpoints/base_upload_api.py don't attempt a real clamd connection
     # on dev machines (and so is_available() is deterministic).
     # Individual tests that need virus-detection behavior re-patch via
-    # monkeypatch.setattr('endpoints.upload.base_upload_api.clamav_scanner...').
+    # monkeypatch.setattr('endpoints.base_upload_api.clamav_scanner...').
     try:
         import config.clamav_service as _clamav_module
         _scanner = getattr(_clamav_module, 'clamav_scanner', None)
@@ -329,7 +331,7 @@ def make_modify_service(fake_session):
     attribute patching is needed. Pass a subclass to test a specific
     modify API (e.g. make_modify_service(ManualChangeService)).
     """
-    from endpoints.modify.base_modify_api import BaseModifyService
+    from endpoints.base_modify_api import BaseModifyService
 
     def _make(service_cls=BaseModifyService):
         return service_cls(fake_session)

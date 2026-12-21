@@ -62,8 +62,8 @@ from config.columns_config import (
 from dags.common.connector import check_connection
 from database.views import ProductionPlanDisplayView
 from endpoints.auth import generate_token, jwt_required
-from endpoints.display.base_display_api import BaseDisplayAPI
-from endpoints.modify.base_modify_api import (
+from endpoints.base_display_api import BaseDisplayAPI
+from endpoints.base_modify_api import (
     FLASK_ENV,
     MOSCOW_TZ,
     create_modify_app,

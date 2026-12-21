@@ -72,7 +72,7 @@ from endpoints.auth import (
     jwt_required,
     role_required,
 )
-from endpoints.modify.base_modify_api import (
+from endpoints.base_modify_api import (
     FLASK_ENV,
     MOSCOW_TZ,
     BaseModifyService,

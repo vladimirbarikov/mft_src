@@ -62,7 +62,7 @@ load_dotenv(dotenv_path=env_path)
 # Local imports
 from config import get_logger
 from dags.common.connector import connect_to_database
-from endpoints.display.base_display_api import BaseDisplayAPI
+from endpoints.base_display_api import BaseDisplayAPI
 from endpoints.auth import jwt_required
 from database.views import ActivePartsFullView, PartHistoryView
 

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import endpoints.modify.base_modify_api as base
+import endpoints.base_modify_api as base
 from database.database import PartData
 
 

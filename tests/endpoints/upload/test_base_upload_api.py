@@ -29,7 +29,7 @@ from unittest.mock import Mock
 import openpyxl
 import pytest
 
-from endpoints.upload.base_upload_api import FileMetadataStore
+from endpoints.base_upload_api import FileMetadataStore
 from endpoints.upload.mft_upload_api import MFTUploadAPI
 
 
@@ -301,7 +301,7 @@ class TestTriggerAirflowDag:
             return token_resp if 'auth/token' in url else dag_resp
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post', fake_post
+            'endpoints.base_upload_api.requests.post', fake_post
         )
 
         ok, resp = fresh_api.trigger_airflow_dag(self._file_info(), 'BASE64')
@@ -312,7 +312,7 @@ class TestTriggerAirflowDag:
     def test_token_endpoint_failure(self, fresh_api, monkeypatch):
         token_resp = _fake_response(401, text='Unauthorized')
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post',
+            'endpoints.base_upload_api.requests.post',
             lambda *a, **kw: token_resp,
         )
 
@@ -324,7 +324,7 @@ class TestTriggerAirflowDag:
     def test_missing_access_token(self, fresh_api, monkeypatch):
         token_resp = _fake_response(200, {'foo': 'bar'})
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post',
+            'endpoints.base_upload_api.requests.post',
             lambda *a, **kw: token_resp,
         )
 
@@ -340,7 +340,7 @@ class TestTriggerAirflowDag:
             return token_resp if 'auth/token' in url else dag_resp
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post', fake_post
+            'endpoints.base_upload_api.requests.post', fake_post
         )
 
         ok, resp = fresh_api.trigger_airflow_dag(self._file_info(), 'BASE64')
@@ -354,7 +354,7 @@ class TestTriggerAirflowDag:
             raise _requests.exceptions.Timeout('timed out')
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post', fake_post
+            'endpoints.base_upload_api.requests.post', fake_post
         )
 
         ok, resp = fresh_api.trigger_airflow_dag(self._file_info(), 'BASE64')
@@ -368,7 +368,7 @@ class TestTriggerAirflowDag:
             raise _requests.exceptions.ConnectionError('refused')
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post', fake_post
+            'endpoints.base_upload_api.requests.post', fake_post
         )
 
         ok, resp = fresh_api.trigger_airflow_dag(self._file_info(), 'BASE64')
@@ -402,7 +402,7 @@ class TestGetAirflowTaskResult:
         })
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post',
+            'endpoints.base_upload_api.requests.post',
             lambda *_args, **_kwargs: token_resp,
         )
 
@@ -415,7 +415,7 @@ class TestGetAirflowTaskResult:
             return dag_resp
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.get',
+            'endpoints.base_upload_api.requests.get',
             fake_get,
         )
 
@@ -437,11 +437,11 @@ class TestGetAirflowTaskResult:
         xcom_resp = _fake_response(404, text='Not found')
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post',
+            'endpoints.base_upload_api.requests.post',
             lambda *_args, **_kwargs: token_resp,
         )
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.get',
+            'endpoints.base_upload_api.requests.get',
             lambda url, **_kwargs: (
                 xcom_resp
                 if url.endswith('/xcomEntries/return_value')
@@ -462,11 +462,11 @@ class TestProcessUpload:
     def _setup_happy_mocks(self, monkeypatch, dag_success=True):
         """ClamAV clean + Airflow 2-step mocked."""
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.clamav_scanner.is_available',
+            'endpoints.base_upload_api.clamav_scanner.is_available',
             lambda: True,
         )
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.clamav_scanner.scan_stream',
+            'endpoints.base_upload_api.clamav_scanner.scan_stream',
             lambda *_a, **_kw: (True, 'clean'),
         )
 
@@ -480,7 +480,7 @@ class TestProcessUpload:
             return token_resp if 'auth/token' in url else dag_resp
 
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.requests.post', fake_post
+            'endpoints.base_upload_api.requests.post', fake_post
         )
 
     def test_no_file_in_request(self, fresh_api, empty_request_context):
@@ -514,11 +514,11 @@ class TestProcessUpload:
 
     def test_virus_detected(self, fresh_api, file_request_context, monkeypatch):
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.clamav_scanner.is_available',
+            'endpoints.base_upload_api.clamav_scanner.is_available',
             lambda: True,
         )
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.clamav_scanner.scan_stream',
+            'endpoints.base_upload_api.clamav_scanner.scan_stream',
             lambda *_a, **_kw: (False, 'EICAR-Test-Signature'),
         )
         with file_request_context():
@@ -530,7 +530,7 @@ class TestProcessUpload:
         self, fresh_api, file_request_context, monkeypatch
     ):
         monkeypatch.setattr(
-            'endpoints.upload.base_upload_api.clamav_scanner.is_available',
+            'endpoints.base_upload_api.clamav_scanner.is_available',
             lambda: False,
         )
         with file_request_context(content=b'XXXX' + b'\x00' * 100):

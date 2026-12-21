@@ -50,7 +50,7 @@ def modify_flask_app():
 @pytest.fixture
 def modify_flask_client(modify_flask_app):
     """Fresh test client per test, rate-limit storage cleared each time."""
-    from endpoints.modify.base_modify_api import limiter
+    from endpoints.base_modify_api import limiter
     limiter.reset()
     return modify_flask_app.test_client()
 

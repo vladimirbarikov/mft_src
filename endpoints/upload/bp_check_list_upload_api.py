@@ -73,8 +73,8 @@ from endpoints.auth import (
     jwt_required,
     role_required,
 )
-from endpoints.display.base_display_api import BaseDisplayAPI
-from endpoints.modify.base_modify_api import (
+from endpoints.base_display_api import BaseDisplayAPI
+from endpoints.base_modify_api import (
     create_modify_app,
     get_engine,
     limiter,

@@ -81,7 +81,7 @@ from database.database import (
     WorkshopData,
 )
 from endpoints.auth import jwt_required, role_required, ROLES
-from endpoints.modify.base_modify_api import (
+from endpoints.base_modify_api import (
     BaseModifyService,
     FLASK_ENV,
     MOSCOW_TZ,
@@ -91,7 +91,7 @@ from endpoints.modify.base_modify_api import (
     limiter,
     rate_limit,
 )
-from endpoints.upload.base_upload_api import BaseUploadAPI
+from endpoints.base_upload_api import BaseUploadAPI
 from endpoints.upload.production_plan_parser import (
     ProductionPlanParser,
     bounded_options,

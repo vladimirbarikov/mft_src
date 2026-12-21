@@ -1485,7 +1485,7 @@ def test_stage_breakpoint_delete_runs_before_add_for_same_part():
 @pytest.fixture
 def client(monkeypatch):
     """Flask test client with rate limiting and engine patched out."""
-    from endpoints.modify.base_modify_api import limiter
+    from endpoints.base_modify_api import limiter
     monkeypatch.setattr(limiter, 'enabled', False)
     monkeypatch.setattr(api, 'get_engine', object)
     monkeypatch.setattr(api, 'check_connection', lambda _engine: True)

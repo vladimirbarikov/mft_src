@@ -47,7 +47,7 @@ from endpoints.auth import (
     VIEWER_ROLE,
     generate_token,
 )
-from endpoints.modify.base_modify_api import limiter
+from endpoints.base_modify_api import limiter
 import endpoints.upload.production_plan_upload_api as api_module
 from endpoints.upload.production_plan_upload_api import (
     ProductionPlanService,

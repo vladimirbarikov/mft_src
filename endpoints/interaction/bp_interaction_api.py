@@ -116,7 +116,7 @@ from endpoints.auth import (
     ROLES,
     generate_token,
 )
-from endpoints.modify.base_modify_api import (
+from endpoints.base_modify_api import (
     BaseModifyService,
     get_engine,
     get_db_session,
