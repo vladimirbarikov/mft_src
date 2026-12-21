@@ -13,6 +13,12 @@ Legend:
 
 ## 🔴 Critical
 
+- [ ] **Enforce read-only inactive versions in all modify APIs**
+(`endpoints/modify/*_modify_api.py`, 2026-12-21) —
+Audit all versioned modification flows and reject direct changes to records with `is_current=false` using HTTP 409.
+Historical versions may only be read or used as the source for a new active version.
+Add regression tests for every applicable modify API.
+
 - [ ] **ClamAV is unavailable while antivirus scanning is mandatory**
 (`docker-compose.yml`, `config/clamav_service.py`, 2026-12-19) —
 `production-plan-upload-api` reports `clamav_available:false`,
