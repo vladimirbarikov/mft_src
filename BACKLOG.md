@@ -237,6 +237,14 @@ uploads must fail closed until a working scanner is available.
 ---
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
+
+_2026-12-19_
+- [x] **Case-sensitive breakpoint lookup in checklist API**
+  (`endpoints/upload/bp_check_list_upload_api.py`, 2026-12-21) —
+  Fixed lookup of loader-normalized lowercase breakpoint numbers
+  by applying case-insensitive comparison in search, save,
+  and reopen operations; added a regression test.
+
 _2026-12-19_
 - ✅ **Polars export failed on sparse columns beyond 100 rows**
   (`endpoints/display/base_display_api.py`, 2026-12-19) — 
