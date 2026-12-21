@@ -942,6 +942,27 @@ services:
       retries: 3
       start_period: 30s
 
+  bp-check-list-upload-api:
+    <<: *api-common
+    container_name: bp_check_list_upload_api
+    environment:
+      <<: *api-env
+      BP_CHECK_LIST_UPLOAD_API_PORT: ${BP_CHECK_LIST_UPLOAD_API_PORT:-5011}
+    command: python /app/endpoints/upload/bp_check_list_upload_api.py
+    ports:
+      - "5011:5011"
+    depends_on:
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5011/api/bp/checklist/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   clamav:
     image: clamav/clamav:1.5.1
     container_name: clamav
