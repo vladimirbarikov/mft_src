@@ -102,6 +102,12 @@ uploads must fail closed until a working scanner is available.
 
 ### Refactoring & tech debt
 
+- [ ] **Add unit tests for BaseDisplayAPI**
+  (`tests/endpoints/test_base_display_api.py`, 2026-12-22) —
+  Create shared service tests for BaseDisplayAPI alongside the relocated base modify/upload tests.
+  Cover query execution, serialization, pagination, filters, exports, 
+  database errors and session cleanup without requiring PostgreSQL.
+
 - [ ] **Re-enable `broad-exception-caught` (W0718) for non-boundary modules**
   (`endpoints/`, `dags/tasks/`, `database/`, 2026-12-11) — currently active
   in `.pylintrc`, but the API layer deliberately catches `Exception` at
