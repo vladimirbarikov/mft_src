@@ -963,6 +963,48 @@ services:
       retries: 3
       start_period: 30s
 
+  bp-check-list-display-api:
+    <<: *api-common
+    container_name: bp_check_list_display_api
+    environment:
+      <<: *api-env
+      BP_CHECK_LIST_DISPLAY_API_PORT: ${BP_CHECK_LIST_DISPLAY_API_PORT:-5012}
+    command: python /app/endpoints/display/bp_check_list_display_api.py
+    ports:
+      - "5012:5012"
+    depends_on:
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5012/api/bp/checklist/display/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  bp-check-list-modify-api:
+    <<: *api-common
+    container_name: bp_check_list_modify_api
+    environment:
+      <<: *api-env
+      BP_CHECK_LIST_MODIFY_API_PORT: ${BP_CHECK_LIST_MODIFY_API_PORT:-5013}
+    command: python /app/endpoints/modify/bp_check_list_modify_api.py
+    ports:
+      - "5013:5013"
+    depends_on:
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5013/api/bp/checklist/modify/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   clamav:
     image: clamav/clamav:1.5.1
     container_name: clamav
