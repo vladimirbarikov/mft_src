@@ -858,10 +858,15 @@ class BaseBPChecklistAPI(BaseDisplayAPI):
     @staticmethod
     def _completion_errors(
         checklist: BreakpointChecklistData,
-        part_rows: List[PartToBreakpoint],
+        part_rows: Optional[List[PartToBreakpoint]] = None,
+        snapshots: Optional[List[BreakpointChecklistStockData]] = None,
     ) -> List[str]:
-        """Return all unmet completion requirements for the effective snapshot."""
+        """Return completion errors for operational stocks or a version snapshot."""
         # pylint: disable=too-many-branches
+        if (part_rows is None) == (snapshots is None):
+            raise ValueError(
+                "Provide exactly one of part_rows or snapshots"
+            )
         errors = []
         for field in (
             "part_number_changed",
@@ -895,7 +900,17 @@ class BaseBPChecklistAPI(BaseDisplayAPI):
                 if has_remains is None:
                     errors.append(f"{stock_field}_has_remains is required")
                     continue
-                quantities = [getattr(row, stock_field) for row in part_rows]
+                if snapshots is not None:
+                    quantities = [
+                        snapshot.quantity
+                        for snapshot in snapshots
+                        if snapshot.stock_location == stock_field
+                    ]
+                else:
+                    quantities = [
+                        getattr(row, stock_field)
+                        for row in (part_rows or [])
+                    ]
                 has_quantity = any(
                     value is not None and value > 0 for value in quantities
                 )
