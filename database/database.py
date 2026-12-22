@@ -37,26 +37,27 @@ DATABASE ENUM TYPES, MODELS AND TABLES:
         - A/B - Production line group from the Excel sheet name.
 
 2. CORE ENTITY TABLES:
-    - supplier_data              - Information about component suppliers
-    - part_data                  - Data about automotive components (parts)
-    - box_data                   - Packaging box specifications
-    - pallet_data                - Pallet (platform) specifications
-    - model_data                 - Vehicle models (bom_product_code + model_code)
-    - configuration_data         - Vehicle configuration types (comfort, elite, etc.)
-    - transmission_data          - Transmission / drivetrain specifications (4x4, 4x2, etc.)
-    - color_data                 - Color master data (for parts)
-    - engine_data                - Engine specifications (GW4B15L, etc.)
-    - workshop_data              - Production workshops
-    - line_data                  - Production lines
-    - breakpoint_data            - Technical changes (breakpoints)
-    - breakpoint_checklist_data  - Breakpoint checklist answers (1:1 with breakpoint_data)
-    - notification_data          - Breakpoint notifications and related PDF documents
-    - batch_data                 - Production batches (from configuration Excel)
-    - department_data            - Company departments
-    - user_role_data             - Application-level roles (mapped to PostgreSQL roles)
-    - user_data                  - Application user accounts
-    - production_plan_data       - Production plan records (one row per Excel line)
-    - production_plan_day_data   - Daily breakdown of a production plan record
+    - supplier_data                     - Information about component suppliers
+    - part_data                         - Data about automotive components (parts)
+    - box_data                          - Packaging box specifications
+    - pallet_data                       - Pallet (platform) specifications
+    - model_data                        - Vehicle models (bom_product_code + model_code)
+    - configuration_data                - Vehicle configuration types (comfort, elite, etc.)
+    - transmission_data                 - Transmission / drivetrain specifications (4x4, 4x2, etc.)
+    - color_data                        - Color master data (for parts)
+    - engine_data                       - Engine specifications (GW4B15L, etc.)
+    - workshop_data                     - Production workshops
+    - line_data                         - Production lines
+    - breakpoint_data                   - Technical changes (breakpoints)
+    - breakpoint_checklist_data         - Versioned breakpoint checklist answers
+    - breakpoint_checklist_stock_data   - Immutable stock snapshots per checklist version
+    - notification_data                 - Breakpoint notifications and related PDF documents
+    - batch_data                        - Production batches (from configuration Excel)
+    - department_data                   - Company departments
+    - user_role_data                    - Application-level roles (mapped to PostgreSQL roles)
+    - user_data                         - Application user accounts
+    - production_plan_data              - Production plan records (one row per Excel line)
+    - production_plan_day_data          - Daily breakdown of a production plan record
 
 3. JUNCTION TABLES:
     - part_to_box                - Parts ↔ Boxes (with quantity per box)
@@ -203,31 +204,29 @@ STORED INFORMATION:
     - batch is NOT unique: the same batch may appear in several records
       (carry-over to another day, partial production, multiple workshops)
 
-14. BREAKPOINT CHECKLIST (breakpoint_checklist_data):
-    - One-to-one with breakpoint_data (one BP has at most one checklist)
-    - Workflow: not_started → in_progress → completed
+14. BREAKPOINT CHECKLIST (
+        breakpoint_checklist_data,
+        breakpoint_checklist_stock_data
+    ):
+    - One-to-many with breakpoint_data: one BP has multiple checklist versions
+    - Exactly one version per breakpoint has is_current = TRUE
+    - Version numbers are unique within each breakpoint and start at 1
+    - Every modification creates a new active version; the previous version
+      becomes inactive and receives superseded_by_checklist_id
+    - Inactive versions are read-only
+    - Workflow for each persisted version: in_progress → completed
+    - Stock quantities are copied into breakpoint_checklist_stock_data for
+      every version, so historical versions retain their original snapshots
+    - Current stock quantities in part_to_breakpoint remain the operational
+      values and are not a source of historical checklist snapshots
     - Mirrors the 5 sections of bp_data_table.html:
         * Section 1: Part number changes
-            - part_number_changed (main yes/no)
-            - bom_* (BOM replaced/new/deleted + confirmation + comment, DM)
-            - stock_*_has_remains + stock_*_completed (10 locations:
-              6 SAP + 4 in-shop zones; quantities live in
-              PartToBreakpoint.stock_* per old↔new pair)
-            - disposal_* (localization, checklist_interchangeable,
-              require_disposal, impossible_disposal)
         * Section 2: Package size changes
-            - package_size_changed + storage/delivery sub-answers,
-              confirmations and comments (WL/DL)
         * Section 3: Package capacity changes
-            - package_capacity_changed + storage/delivery sub-answers,
-              confirmations and comments (WL/DL)
         * Section 4: Installation station changes
-            - station_changed + station_delivery_adjustment + confirmed + comment (DL)
         * Section 5: Personnel and equipment load
-            - staff_change_wl / staff_change_dl (free text)
-            - equipment_change_wl / equipment_change_dl (free text)
-    - checklist_status: not_started | in_progress | completed
-    - checklist_completed_at / checklist_completed_by_user_id filled on completion
+    - checklist_completed_at / checklist_completed_by_user_id are filled
+      when a particular version is completed
     - All answer fields nullable: NULL means "not answered yet"
     - "confirmed" flags default False (task not done yet)
 
@@ -248,7 +247,7 @@ IMPLEMENTATION FEATURES:
     - UUID format: 32 hexadecimal characters + 4 hyphens = 36 characters total
     - Automatic ID generation with prefixes:
         SUP_, PRT_, BOX_, PLT_, MDL_, CFG_, TRN_, CLR_, WSP_, LNE_, BPT_,
-        NTF_, BCH_, CHK_, ENG_, DEP_, ROL_, USR_, PLN_, PLD_
+        NTF_, BCH_, CHK_, CSD_, ENG_, DEP_, ROL_, USR_, PLN_, PLD_
     - All ID fields use format: PREFIX_ + UUID = 40 characters total
     - Business rule validation through CheckConstraint:
         * Positive values for dimensions, weights, quantities
@@ -284,7 +283,9 @@ RELATIONSHIP STRUCTURE:
     - Part (N) ↔ (N) Color
     - Part (N) ↔ (N) Line (N) ↔ (1) Workshop
     - Part (N) ↔ (N) Breakpoint (change history) with model+configuration versions
-    - Breakpoint (1) ↔ (1) BreakpointChecklist (checklist answers, cascade delete)
+    - Breakpoint (1) ↔ (N) BreakpointChecklist (versions, cascade delete)
+    - BreakpointChecklist (1) ↔ (N) BreakpointChecklistStockData
+      (stock snapshots, cascade delete)
     - Breakpoint (1) ↔ (1) Notification (notification documents, cascade delete)
     - Each PartToBreakpoint links new_part and old_part versions for a specific
       model and configuration
@@ -345,7 +346,8 @@ DATABASE CONSTRAINTS SUMMARY:
         * workshop_code, workshop_name on workshop_data
         * line_code on line_data
         * breakpoint_number on breakpoint_data
-        * breakpoint_id on breakpoint_checklist_data (one-to-one)
+        * (breakpoint_id, version_number) on breakpoint_checklist_data
+        * one active checklist version per breakpoint via partial unique index
         * breakpoint_id on notification_data (one-to-one)
         * batch_code on batch_data
         * (new_part_id, breakpoint_id, model_id, configuration_id) on part_to_breakpoint
@@ -358,11 +360,11 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.5.0
+Version: 2.6.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-12-18
+Last Modified: 2026-12-21
 License: MIT
 Status: Production
 """
@@ -2293,11 +2295,10 @@ class BreakpointData(Base):
         lazy='joined',
         cascade='all, delete-orphan'
     )
-    checklist = relationship(
+    checklists = relationship(
         'BreakpointChecklistData',
         back_populates='breakpoint',
-        uselist=False,
-        lazy='joined',
+        lazy='select',
         cascade='all, delete-orphan'
     )
     created_by = relationship(
@@ -2441,15 +2442,34 @@ class NotificationData(Base):
 
 class BreakpointChecklistData(Base):
     '''
-    Model defines a table for storing breakpoint checklist answers.
+    Model defines a versioned breakpoint checklist.
 
-    One-to-one with BreakpointData: one breakpoint has at most one checklist.
-    Checklist workflow: not_started → in_progress → completed.
+    All versions of one breakpoint share breakpoint_id. Exactly one version
+    is active (is_current = TRUE). Modifications create a new active version;
+    inactive versions are historical and read-only at the application layer.
+    Persisted checklist workflow: in_progress → completed.
     '''
     __tablename__ = 'breakpoint_checklist_data'
     __table_args__ = (
+        UniqueConstraint(
+            'breakpoint_id',
+            'version_number',
+            name='uq_checklist_breakpoint_version'
+        ),
         Index('idx_checklist_status', 'checklist_status'),
         Index('idx_checklist_completed_at', 'checklist_completed_at'),
+        Index('idx_checklist_is_current', 'is_current'),
+        Index('idx_checklist_superseded_by', 'superseded_by_checklist_id'),
+        Index(
+            'uq_checklist_current_per_breakpoint',
+            'breakpoint_id',
+            unique=True,
+            postgresql_where=text('is_current = TRUE')
+        ),
+        CheckConstraint(
+            'version_number >= 1',
+            name='chk_checklist_version_number'
+        ),
         {
             'comment': """
             PURPOSE: Interactive checklist for breakpoint switching activities
@@ -2466,7 +2486,8 @@ class BreakpointChecklistData(Base):
             - bom_*: BOM replacement/add/delete flags + confirmation + comment
             - stock_*_has_remains: whether old parts remain in each stock location
               (stock_*_completed: user finished filling data for this location)
-              Actual quantities are stored in PartToBreakpoint.stock_* fields
+              Version-specific quantities are stored in BreakpointChecklistStockData;
+              PartToBreakpoint.stock_* fields contain only current operational values
             - disposal_*: disposal strategy questions (localization,
               checklist_interchangeable, require_disposal, impossible_disposal)
             ---
@@ -2485,7 +2506,14 @@ class BreakpointChecklistData(Base):
             - equipment_change_wl / equipment_change_dl: free-text answers
             ---
             BUSINESS RULES:
-            - checklist_status: not_started | in_progress | completed
+            - checklist_status: in_progress | completed
+            - Each persisted record represents one checklist version
+            - version_number starts at 1 and is unique within breakpoint_id
+            - Exactly one active version per breakpoint is enforced by a partial
+            unique index on breakpoint_id WHERE is_current = TRUE
+            - Modifications create a new active version and deactivate the previous one
+            - Inactive versions are read-only at the application layer
+            - superseded_by_checklist_id points to the replacing version
             - checklist_completed_at filled when status -> completed
             - checklist_completed_by_user_id references UserData
             - All answer fields nullable: NULL means "not answered yet"
@@ -2507,8 +2535,37 @@ class BreakpointChecklistData(Base):
         String(40),
         ForeignKey('breakpoint_data.breakpoint_id', ondelete='CASCADE'),
         nullable=False,
-        unique=True,
-        comment="One-to-one with BreakpointData"
+        comment="Breakpoint owning this checklist version"
+    )
+
+    # ========== VERSIONING ==========
+    version_number = Column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text('1'),
+        comment="Version number within the breakpoint (1, 2, 3, ...)"
+    )
+    is_current = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text('true'),
+        comment="TRUE for the single active version of the breakpoint"
+    )
+    superseded_by_checklist_id = Column(
+        String(40),
+        ForeignKey(
+            'breakpoint_checklist_data.checklist_id',
+            ondelete='SET NULL'
+        ),
+        nullable=True,
+        comment="Version that replaced this one (NULL for the active version)"
+    )
+    superseded_reason = Column(
+        Text,
+        nullable=True,
+        comment="Why this checklist version was replaced"
     )
 
     # ========== SECTION 1: PART NUMBER CHANGES ==========
@@ -2754,9 +2811,9 @@ class BreakpointChecklistData(Base):
     checklist_status = Column(
         String(20),
         nullable=False,
-        default='not_started',
-        server_default=text("'not_started'"),
-        comment="Checklist workflow status: not_started | in_progress | completed"
+        default='in_progress',
+        server_default=text("'in_progress'"),
+        comment="Checklist workflow status: in_progress | completed"
     )
     checklist_completed_at = Column(
         DateTime,
@@ -2791,13 +2848,170 @@ class BreakpointChecklistData(Base):
     # ========== RELATIONSHIPS ==========
     breakpoint = relationship(
         'BreakpointData',
-        back_populates='checklist',
+        back_populates='checklists',
         lazy='joined'
+    )
+    stock_snapshots = relationship(
+        'BreakpointChecklistStockData',
+        back_populates='checklist',
+        lazy='selectin',
+        cascade='all, delete-orphan'
+    )
+    superseded_by = relationship(
+        'BreakpointChecklistData',
+        remote_side=[checklist_id],
+        foreign_keys=[superseded_by_checklist_id],
+        lazy='joined',
+        back_populates='supersedes'
+    )
+    supersedes = relationship(
+        'BreakpointChecklistData',
+        foreign_keys=[superseded_by_checklist_id],
+        lazy='select',
+        back_populates='superseded_by'
     )
     checklist_completed_by = relationship(
         'UserData',
         foreign_keys=[checklist_completed_by_user_id],
         lazy='select'
+    )
+    created_by = relationship(
+        'UserData',
+        foreign_keys=[created_by_user_id],
+        lazy='select'
+    )
+    updated_by = relationship(
+        'UserData',
+        foreign_keys=[updated_by_user_id],
+        lazy='select'
+    )
+
+
+class BreakpointChecklistStockData(Base):
+    '''
+    Model defines an immutable stock snapshot for one checklist version.
+
+    Each row stores one stock location for one PartToBreakpoint record.
+    A complete version snapshot includes all ten stock locations, including
+    zero quantities. Historical rows are read-only at the application layer.
+    '''
+    __tablename__ = 'breakpoint_checklist_stock_data'
+    __table_args__ = (
+        UniqueConstraint(
+            'checklist_id',
+            'part_to_breakpoint_id',
+            'stock_location',
+            name='uq_checklist_stock_snapshot'
+        ),
+        Index(
+            'idx_checklist_stock_ptb',
+            'part_to_breakpoint_id'
+        ),
+        CheckConstraint(
+            'quantity >= 0',
+            name='chk_checklist_stock_quantity'
+        ),
+        CheckConstraint(
+            "stock_location IN ("
+            "'stock_1001', 'stock_1002', 'stock_1003', 'stock_1005', "
+            "'stock_1604', 'stock_3029', 'stock_assembly_kit', "
+            "'stock_welding_kit', 'stock_assembly_buffer', "
+            "'stock_welding_buffer')",
+            name='chk_checklist_stock_location'
+        ),
+        {
+            'comment': """
+            PURPOSE: Version-specific snapshots of part stock quantities
+            ---
+            COLUMN DESCRIPTION:
+            - checklist_stock_id: Unique system identifier
+              (CSD_ + 36-character UUID)
+            - checklist_id: Checklist version owning this snapshot
+            - part_to_breakpoint_id: Part transition whose stock is captured
+            - stock_location: One of the ten supported stock locations
+            - quantity: Non-negative quantity captured for this version
+            ---
+            BUSINESS RULES:
+            - One row per checklist version, part transition and stock location
+            - A complete snapshot contains all ten locations, including zeros
+            - Numeric(12,3) matches PartToBreakpoint.stock_* precision
+            - Historical snapshots are read-only at the application layer
+            - Deleting a checklist version cascades to its stock snapshots
+            - Referenced PartToBreakpoint records cannot be deleted
+            ---
+            AUDIT:
+            - created_at, updated_at, created_by_user_id, updated_by_user_id
+            """
+        },
+    )
+
+    checklist_stock_id = Column(
+        String(40),
+        primary_key=True,
+        server_default=text("'CSD_' || gen_random_uuid()::text"),
+        unique=True,
+        nullable=False
+    )
+    checklist_id = Column(
+        String(40),
+        ForeignKey(
+            'breakpoint_checklist_data.checklist_id',
+            ondelete='CASCADE'
+        ),
+        nullable=False,
+        comment="Checklist version owning this stock snapshot"
+    )
+    part_to_breakpoint_id = Column(
+        String(40),
+        ForeignKey(
+            'part_to_breakpoint.part_to_breakpoint_id',
+            ondelete='RESTRICT'
+        ),
+        nullable=False,
+        comment="Part transition whose stock quantity was captured"
+    )
+    stock_location = Column(
+        String(30),
+        nullable=False,
+        comment="Stock location name matching PartToBreakpoint.stock_*"
+    )
+    quantity = Column(
+        Numeric(12, 3),
+        nullable=False,
+        comment="Non-negative stock quantity captured for this version"
+    )
+
+    # ========== AUDIT ==========
+    created_at = Column(
+        DateTime,
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime,
+        nullable=True,
+        onupdate=func.now()
+    )
+    created_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+    updated_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+
+    # ========== RELATIONSHIPS ==========
+    checklist = relationship(
+        'BreakpointChecklistData',
+        back_populates='stock_snapshots',
+        lazy='joined'
+    )
+    part_to_breakpoint = relationship(
+        'PartToBreakpoint',
+        lazy='joined'
     )
     created_by = relationship(
         'UserData',
