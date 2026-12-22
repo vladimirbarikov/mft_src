@@ -43,6 +43,11 @@ KEY VIEWS:
         - Plan attributes, reference data and version metadata
         - Used for monthly and current-version yearly plan displays
 
+    9. v_breakpoint_checklist_display:
+    - One row per breakpoint checklist version
+    - Breakpoint business data, version metadata and checklist answers
+    - Used by the read-only checklist display API and version history
+
 PRIMARY KEY STRATEGY:
     PostgreSQL views do not have primary keys by definition. SQLAlchemy ORM
     requires each mapped class to declare a primary key column.
@@ -86,11 +91,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-VERSION: 1.4.0
+Version: 1.5.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-19
+Last Modified: 2026-12-22
 License: MIT
 Status: Production
 """
@@ -610,6 +615,108 @@ ORDER BY p.plan_id, d.plan_date;
 """
 
 
+# View 9: Breakpoint Checklist Display
+# One row per checklist version -> checklist_id is a natural unique key.
+# Generic audit columns are intentionally excluded. Stock snapshots are
+# queried separately to avoid multiplying checklist rows by parts/locations.
+VIEW_BREAKPOINT_CHECKLIST_DISPLAY_SQL = """
+CREATE OR REPLACE VIEW v_breakpoint_checklist_display AS
+SELECT
+    c.checklist_id,
+    c.breakpoint_id,
+    b.breakpoint_number,
+    b.breakpoint_status,
+    b.breakpoint_date_plan,
+    b.breakpoint_date_fact,
+    b.breakpoint_date_feedback,
+    b.batch_plan,
+    b.batch_fact,
+    b.batch_feedback,
+    b.description_ch,
+    b.description_ru,
+    b.solution_ch,
+    b.solution_ru,
+    b.comments,
+    b.change_domain,
+    b.change_nature,
+
+    c.version_number,
+    c.is_current,
+    c.superseded_by_checklist_id,
+    c.superseded_reason,
+    c.checklist_status,
+    c.checklist_completed_at,
+    c.checklist_completed_by_user_id,
+
+    c.part_number_changed,
+    c.bom_replaced_parts,
+    c.bom_replaced_parts_confirmed,
+    c.bom_replaced_parts_comment,
+    c.bom_new_parts,
+    c.bom_new_parts_confirmed,
+    c.bom_new_parts_comment,
+    c.bom_old_parts,
+    c.bom_old_parts_confirmed,
+    c.bom_old_parts_comment,
+
+    c.stock_1001_has_remains,
+    c.stock_1001_completed,
+    c.stock_1002_has_remains,
+    c.stock_1002_completed,
+    c.stock_1003_has_remains,
+    c.stock_1003_completed,
+    c.stock_1005_has_remains,
+    c.stock_1005_completed,
+    c.stock_1604_has_remains,
+    c.stock_1604_completed,
+    c.stock_3029_has_remains,
+    c.stock_3029_completed,
+    c.stock_assembly_kit_has_remains,
+    c.stock_assembly_kit_completed,
+    c.stock_welding_kit_has_remains,
+    c.stock_welding_kit_completed,
+    c.stock_assembly_buffer_has_remains,
+    c.stock_assembly_buffer_completed,
+    c.stock_welding_buffer_has_remains,
+    c.stock_welding_buffer_completed,
+
+    c.disposal_by_localization,
+    c.checklist_interchangeable,
+    c.require_disposal,
+    c.impossible_disposal,
+
+    c.package_size_changed,
+    c.package_size_storage_adjustment,
+    c.package_size_storage_confirmed,
+    c.package_size_storage_comment,
+    c.package_size_delivery_adjustment,
+    c.package_size_delivery_confirmed,
+    c.package_size_delivery_comment,
+
+    c.package_capacity_changed,
+    c.package_capacity_storage_adjustment,
+    c.package_capacity_storage_confirmed,
+    c.package_capacity_storage_comment,
+    c.package_capacity_delivery_adjustment,
+    c.package_capacity_delivery_confirmed,
+    c.package_capacity_delivery_comment,
+
+    c.station_changed,
+    c.station_delivery_adjustment,
+    c.station_delivery_confirmed,
+    c.station_delivery_comment,
+
+    c.staff_change_wl,
+    c.staff_change_dl,
+    c.equipment_change_wl,
+    c.equipment_change_dl
+
+FROM breakpoint_checklist_data c
+JOIN breakpoint_data b ON b.breakpoint_id = c.breakpoint_id
+ORDER BY b.breakpoint_number, c.version_number DESC;
+"""
+
+
 # ============================================================================
 # SQLALCHEMY ORM MAPPINGS FOR VIEWS
 # ============================================================================
@@ -915,6 +1022,117 @@ class ProductionPlanDisplayView(ViewBase):
     planned_quantity = Column(Integer)
 
 
+class BreakpointChecklistDisplayView(ViewBase):
+    """
+    ORM mapping for v_breakpoint_checklist_display.
+
+    Provides one read-only row per checklist version, including breakpoint
+    business fields, version metadata and all checklist answers. Stock
+    snapshots are intentionally queried separately by checklist_id.
+    """
+    __tablename__ = 'v_breakpoint_checklist_display'
+    __table_args__ = {'info': {'is_view': True}}
+
+    checklist_id = Column(String(40), primary_key=True)
+    breakpoint_id = Column(String(40))
+
+    # Breakpoint business data
+    breakpoint_number = Column(String(10))
+    breakpoint_status = Column(String(20))
+    breakpoint_date_plan = Column(DateTime)
+    breakpoint_date_fact = Column(DateTime)
+    breakpoint_date_feedback = Column(DateTime)
+    batch_plan = Column(String(100))
+    batch_fact = Column(String(100))
+    batch_feedback = Column(String(100))
+    description_ch = Column(Text)
+    description_ru = Column(Text)
+    solution_ch = Column(Text)
+    solution_ru = Column(Text)
+    comments = Column(Text)
+    change_domain = Column(String(20))
+    change_nature = Column(String(20))
+
+    # Version and workflow metadata
+    version_number = Column(Integer)
+    is_current = Column(Boolean)
+    superseded_by_checklist_id = Column(String(40))
+    superseded_reason = Column(Text)
+    checklist_status = Column(String(20))
+    checklist_completed_at = Column(DateTime)
+    checklist_completed_by_user_id = Column(String(40))
+
+    # Section 1: part number and BOM changes
+    part_number_changed = Column(Boolean)
+    bom_replaced_parts = Column(Boolean)
+    bom_replaced_parts_confirmed = Column(Boolean)
+    bom_replaced_parts_comment = Column(Text)
+    bom_new_parts = Column(Boolean)
+    bom_new_parts_confirmed = Column(Boolean)
+    bom_new_parts_comment = Column(Text)
+    bom_old_parts = Column(Boolean)
+    bom_old_parts_confirmed = Column(Boolean)
+    bom_old_parts_comment = Column(Text)
+
+    # Section 1: stock answers
+    stock_1001_has_remains = Column(Boolean)
+    stock_1001_completed = Column(Boolean)
+    stock_1002_has_remains = Column(Boolean)
+    stock_1002_completed = Column(Boolean)
+    stock_1003_has_remains = Column(Boolean)
+    stock_1003_completed = Column(Boolean)
+    stock_1005_has_remains = Column(Boolean)
+    stock_1005_completed = Column(Boolean)
+    stock_1604_has_remains = Column(Boolean)
+    stock_1604_completed = Column(Boolean)
+    stock_3029_has_remains = Column(Boolean)
+    stock_3029_completed = Column(Boolean)
+    stock_assembly_kit_has_remains = Column(Boolean)
+    stock_assembly_kit_completed = Column(Boolean)
+    stock_welding_kit_has_remains = Column(Boolean)
+    stock_welding_kit_completed = Column(Boolean)
+    stock_assembly_buffer_has_remains = Column(Boolean)
+    stock_assembly_buffer_completed = Column(Boolean)
+    stock_welding_buffer_has_remains = Column(Boolean)
+    stock_welding_buffer_completed = Column(Boolean)
+
+    # Section 1: disposal
+    disposal_by_localization = Column(Boolean)
+    checklist_interchangeable = Column(Boolean)
+    require_disposal = Column(Boolean)
+    impossible_disposal = Column(Boolean)
+
+    # Section 2: package size changes
+    package_size_changed = Column(Boolean)
+    package_size_storage_adjustment = Column(Boolean)
+    package_size_storage_confirmed = Column(Boolean)
+    package_size_storage_comment = Column(Text)
+    package_size_delivery_adjustment = Column(Boolean)
+    package_size_delivery_confirmed = Column(Boolean)
+    package_size_delivery_comment = Column(Text)
+
+    # Section 3: package capacity changes
+    package_capacity_changed = Column(Boolean)
+    package_capacity_storage_adjustment = Column(Boolean)
+    package_capacity_storage_confirmed = Column(Boolean)
+    package_capacity_storage_comment = Column(Text)
+    package_capacity_delivery_adjustment = Column(Boolean)
+    package_capacity_delivery_confirmed = Column(Boolean)
+    package_capacity_delivery_comment = Column(Text)
+
+    # Section 4: installation station changes
+    station_changed = Column(Boolean)
+    station_delivery_adjustment = Column(Boolean)
+    station_delivery_confirmed = Column(Boolean)
+    station_delivery_comment = Column(Text)
+
+    # Section 5: personnel and equipment
+    staff_change_wl = Column(Text)
+    staff_change_dl = Column(Text)
+    equipment_change_wl = Column(Text)
+    equipment_change_dl = Column(Text)
+
+
 class BreakpointChangesSummaryView(ViewBase):
     """
     ORM mapping for v_breakpoint_changes_summary view.
@@ -948,6 +1166,7 @@ VIEW_DEFINITIONS = {
     'v_parts_by_breakpoint': VIEW_PARTS_BY_BREAKPOINT_SQL,
     'v_breakpoint_changes_summary': VIEW_BREAKPOINT_CHANGES_SUMMARY_SQL,
     'v_production_plan_display': VIEW_PRODUCTION_PLAN_DISPLAY_SQL,
+    'v_breakpoint_checklist_display': VIEW_BREAKPOINT_CHECKLIST_DISPLAY_SQL,
 }
 
 # Views that require materialization (for future use)
@@ -1255,6 +1474,7 @@ __all__ = [
     'PartsByBreakpointView',
     'BreakpointChangesSummaryView',
     'ProductionPlanDisplayView',
+    'BreakpointChecklistDisplayView',
 
     # Functions
     'create_views',
