@@ -31,20 +31,25 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from endpoints.upload.bp_check_list_upload_api import (
-    ANSWER_FIELDS,
-    STOCK_FIELDS,
-    BPChecklistAPI,
+from config.columns_config import (
+    BP_CHECKLIST_STOCK_FIELDS as STOCK_FIELDS,
+)
+from database.database import (
     BreakpointChecklistData,
     BreakpointData,
-    ChecklistValidationError,
     PartToBreakpoint,
+    BreakpointChecklistStockData,
+)
+from endpoints.base_bp_check_list import (
+    ANSWER_FIELDS,
+    ChecklistValidationError,
     normalize_breakpoint_number,
     parse_filter_date,
     parse_nonnegative_integer,
     parse_stock_quantity,
     serialize_value,
 )
+from endpoints.upload.bp_check_list_upload_api import BPChecklistAPI
 
 
 @pytest.fixture
@@ -85,15 +90,23 @@ class FakeQuery:
 
 
 class FakeSession:
-    """Session double with model-based query routing and transaction counters."""
+    """Session double with checklist versions and stock snapshots."""
 
-    def __init__(self, breakpoint_row=None, checklist=None, part_rows=None):
+    def __init__(
+        self,
+        breakpoint_row=None,
+        checklist=None,
+        part_rows=None,
+        snapshots=None,
+    ):
         self.breakpoint_row = breakpoint_row
         self.checklist = checklist
         self.part_rows = list(part_rows or [])
+        self.snapshots = list(snapshots or [])
         self.added = []
         self.commits = 0
         self.rollbacks = 0
+        self.flushes = 0
         self.closed = 0
         self.queries = []
         self.raise_on_query = False
@@ -101,20 +114,36 @@ class FakeSession:
     def query(self, model):
         self.queries.append(model)
         if self.raise_on_query:
-            raise SQLAlchemyError('database unavailable')
+            raise SQLAlchemyError("database unavailable")
         if model is BreakpointData:
             rows = [self.breakpoint_row] if self.breakpoint_row else []
         elif model is BreakpointChecklistData:
             rows = [self.checklist] if self.checklist else []
         elif model is PartToBreakpoint:
             rows = self.part_rows
+        elif model is BreakpointChecklistStockData:
+            rows = self.snapshots
         else:
-            raise AssertionError(f'Unexpected query model: {model}')
+            raise AssertionError(f"Unexpected query model: {model}")
         return FakeQuery(rows)
 
     def add(self, instance):
         self.added.append(instance)
-        self.checklist = instance
+        if isinstance(instance, BreakpointChecklistData):
+            self.checklist = instance
+        elif isinstance(instance, BreakpointChecklistStockData):
+            instance.part_to_breakpoint = next(
+                row
+                for row in self.part_rows
+                if row.part_to_breakpoint_id
+                == instance.part_to_breakpoint_id
+            )
+            self.snapshots.append(instance)
+
+    def flush(self):
+        self.flushes += 1
+        if self.checklist is not None and not self.checklist.checklist_id:
+            self.checklist.checklist_id = "CHK_NEW"
 
     def commit(self):
         self.commits += 1
@@ -165,6 +194,10 @@ def make_checklist(**overrides):
         'checklist_completed_by_user_id': None,
         'created_by_user_id': None,
         'updated_by_user_id': None,
+        "version_number": 1,
+        "is_current": True,
+        "superseded_by_checklist_id": None,
+        "superseded_reason": None,
     })
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -187,6 +220,22 @@ def make_completed_checklist(**overrides):
     }
     values.update(overrides)
     return make_checklist(**values)
+
+
+def make_snapshots(checklist_id="CHK_1", part_rows=None):
+    """Return a complete stock snapshot for the supplied part rows."""
+    rows = list(part_rows or [])
+    return [
+        SimpleNamespace(
+            checklist_id=checklist_id,
+            part_to_breakpoint_id=row.part_to_breakpoint_id,
+            part_to_breakpoint=row,
+            stock_location=stock_field,
+            quantity=getattr(row, stock_field),
+        )
+        for row in rows
+        for stock_field in STOCK_FIELDS
+    ]
 
 
 class TestPrimitiveValidators:
@@ -289,8 +338,8 @@ class TestFilterValidation:
         assert result['offset'] == 0
 
     def test_unknown_filter_is_rejected(self, api):
-        with pytest.raises(ChecklistValidationError, match='Unknown filters'):
-            api._prepare_filters({'status': 'approved'})
+        with pytest.raises(ChecklistValidationError, match="Unknown filters"):
+            api._prepare_filters({"unknown_filter": "value"})
 
     @pytest.mark.parametrize(
         ('field', 'value'),
@@ -748,32 +797,8 @@ class TestSerialization:
         assert not api.AUDIT_FIELDS.intersection(result)
 
 
-class TestGetChecklist:
-    """Tests for reading checklist data by breakpoint number."""
-
-    def test_get_checklist_uses_case_insensitive_breakpoint_lookup(self):
-        breakpoint_row = make_breakpoint()
-        breakpoint_row.checklist = None
-        session = FakeSession(breakpoint_row=breakpoint_row)
-        api = BPChecklistAPI(Mock())
-        api._get_session = Mock(return_value=session)
-        api._get_rows = Mock(return_value={
-            'success': True,
-            'data': [{'breakpoint_number': 'bp26008255'}],
-        })
-
-        FakeQuery.filter_history.clear()
-        result = api.get_checklist('BP26008255')
-
-        criterion = FakeQuery.filter_history[0]
-        assert 'upper' in str(criterion.left).lower()
-        assert criterion.right.value == 'BP26008255'
-        assert result['success'] is True
-        assert result['checklist']['exists'] is False
-
-
-class TestSaveChecklistTransactions:
-    """Tests for create, update, and complete transaction behavior."""
+class TestCreateChecklistTransactions:
+    """Tests for creating the first active checklist version."""
 
     @staticmethod
     def service_with_session(session):
@@ -782,209 +807,180 @@ class TestSaveChecklistTransactions:
         return api
 
     def test_create_blank_checklist(self):
-        session = FakeSession(breakpoint_row=make_breakpoint())
+        part_row = make_part_row(quantity=0)
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            part_rows=[part_row],
+        )
         api = self.service_with_session(session)
-        result = api.save_checklist('26008255', {}, 'USR_1', 'create')
-        assert result['success'] is True
-        assert result['created'] is True
-        assert result['breakpoint_number'] == 'BP26008255'
-        assert result['checklist']['checklist_status'] == 'not_started'
-        assert 'created_by_user_id' not in result['checklist']
-        assert session.added[0].created_by_user_id == 'USR_1'
-        assert session.added[0].updated_by_user_id == 'USR_1'
+
+        result = api.create_checklist("26008255", {}, "USR_1")
+
+        assert result["success"] is True
+        assert result["created"] is True
+        assert result["checklist"]["version_number"] == 1
+        assert result["checklist"]["is_current"] is True
+        assert result["checklist"]["checklist_status"] == "in_progress"
+        created_checklist = session.checklist
+        assert created_checklist is not None
+        assert created_checklist.created_by_user_id == "USR_1"
+        assert "created_by_user_id" not in result["checklist"]
+        assert len(session.snapshots) == len(STOCK_FIELDS)
+        assert all(
+            snapshot.quantity == Decimal("0")
+            for snapshot in session.snapshots
+        )
+        assert len(result["stock_data"]["stock_1001"]) == 1
+        assert result["stock_data"]["stock_1001"][0]["quantity"] == 0.0
         assert session.commits == 1
+        assert session.flushes == 2
         assert session.closed == 1
 
     def test_create_with_answers_sets_in_progress_and_clears_stock(self):
         part_row = make_part_row(quantity=10)
         session = FakeSession(
-            breakpoint_row=make_breakpoint(), part_rows=[part_row]
+            breakpoint_row=make_breakpoint(),
+            part_rows=[part_row],
         )
         api = self.service_with_session(session)
-        result = api.save_checklist(
-            'BP26008255',
-            {'answers': {'part_number_changed': False}},
-            'USR_1',
-            'create',
+
+        result = api.create_checklist(
+            "BP26008255",
+            {"answers": {"part_number_changed": False}},
+            "USR_1",
         )
-        assert result['success'] is True
-        assert result['checklist']['checklist_status'] == 'in_progress'
-        assert result['checklist']['part_number_changed'] is False
-        assert all(getattr(part_row, field) == 0 for field in STOCK_FIELDS)
-        assert part_row.updated_by_user_id == 'USR_1'
-        assert session.commits == 1
+
+        assert result["checklist"]["part_number_changed"] is False
+        assert result["checklist"]["checklist_status"] == "in_progress"
+        assert all(
+            getattr(part_row, stock_field) == 0
+            for stock_field in STOCK_FIELDS
+        )
+        assert part_row.updated_by_user_id == "USR_1"
+        assert all(
+            snapshot.quantity == 0
+            for snapshot in session.snapshots
+        )
+
+    def test_create_captures_updated_stock_snapshot(self):
+        part_row = make_part_row(quantity=0)
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            part_rows=[part_row],
+        )
+        api = self.service_with_session(session)
+
+        result = api.create_checklist(
+            "BP26008255",
+            {
+                "stock_data": {
+                    "stock_1002": [{
+                        "part_to_breakpoint_id": "PTB_1",
+                        "quantity": Decimal("12.500"),
+                    }],
+                },
+            },
+            "USR_EDITOR",
+        )
+
+        assert part_row.stock_1002 == Decimal("12.500")
+        assert result["stock_data"]["stock_1002"][0]["quantity"] == 12.5
+        assert len(session.snapshots) == len(STOCK_FIELDS)
+        assert all(
+            snapshot.created_by_user_id == "USR_EDITOR"
+            for snapshot in session.snapshots
+        )
 
     def test_create_duplicate_returns_409_without_commit(self):
         session = FakeSession(
-            breakpoint_row=make_breakpoint(), checklist=make_checklist()
+            breakpoint_row=make_breakpoint(),
+            checklist=make_checklist(),
         )
         api = self.service_with_session(session)
-        result = api.save_checklist('BP26008255', {}, None, 'create')
-        assert result['success'] is False
-        assert result['status'] == 'conflict'
-        assert result['status_code'] == 409
+
+        result = api.create_checklist("BP26008255", {}, None)
+
+        assert result["success"] is False
+        assert result["status"] == "conflict"
+        assert result["status_code"] == 409
         assert session.commits == 0
+        assert not session.added
         assert session.closed == 1
 
     def test_create_missing_breakpoint_returns_404(self):
         session = FakeSession()
         api = self.service_with_session(session)
-        result = api.save_checklist('BP26008255', {}, None, 'create')
-        assert result['status_code'] == 404
+
+        result = api.create_checklist("BP26008255", {}, None)
+
+        assert result["status"] == "not_found"
+        assert result["status_code"] == 404
         assert session.commits == 0
         assert session.closed == 1
 
-    def test_update_missing_checklist_returns_404(self):
-        session = FakeSession(breakpoint_row=make_breakpoint())
-        api = self.service_with_session(session)
-        result = api.save_checklist('BP26008255', {}, None, 'update')
-        assert result['status_code'] == 404
-        assert session.commits == 0
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"expected_version": 1},
+            {"confirm_complete": True},
+            {"superseded_reason": "replacement"},
+        ],
+    )
+    def test_create_rejects_control_fields_before_opening_session(
+        self, payload
+    ):
+        api = BPChecklistAPI(Mock())
+        api._get_session = Mock()
 
-    def test_update_completed_checklist_returns_409(self):
-        session = FakeSession(
-            breakpoint_row=make_breakpoint(),
-            checklist=make_completed_checklist(),
-        )
-        api = self.service_with_session(session)
-        result = api.save_checklist(
-            'BP26008255',
-            {'answers': {'station_changed': True}},
-            None,
-            'update',
-        )
-        assert result['status'] == 'checklist_completed'
-        assert result['status_code'] == 409
-        assert session.commits == 0
+        with pytest.raises(
+            ChecklistValidationError,
+            match="does not accept control fields",
+        ):
+            api.create_checklist("BP26008255", payload, None)
 
-    def test_update_saves_stock_and_audit_user(self):
-        checklist = make_checklist(part_number_changed=True)
-        part_row = make_part_row()
-        session = FakeSession(
-            breakpoint_row=make_breakpoint(),
-            checklist=checklist,
-            part_rows=[part_row],
-        )
-        api = self.service_with_session(session)
-        result = api.save_checklist(
-            'BP26008255',
-            {
-                'answers': {'stock_1002_completed': True},
-                'stock_data': {
-                    'stock_1002': [{'part_number': '5701200XKJ24A', 'quantity': 37}]
-                },
-            },
-            'USR_EDITOR',
-            'update',
-        )
-        assert result['success'] is True
-        assert part_row.stock_1002 == Decimal('37')
-        assert part_row.updated_by_user_id == 'USR_EDITOR'
-        assert checklist.stock_1002_has_remains is True
-        assert checklist.stock_1002_completed is True
-        assert checklist.updated_by_user_id == 'USR_EDITOR'
-        assert session.commits == 1
+        api._get_session.assert_not_called()
 
     def test_stock_data_rejected_when_part_number_not_changed(self):
         session = FakeSession(
             breakpoint_row=make_breakpoint(),
-            checklist=make_completed_checklist(
-                checklist_status='in_progress'
-            ),
             part_rows=[make_part_row()],
         )
         api = self.service_with_session(session)
-        with pytest.raises(ChecklistValidationError, match='not allowed'):
-            api.save_checklist(
-                'BP26008255',
+
+        with pytest.raises(ChecklistValidationError, match="not allowed"):
+            api.create_checklist(
+                "BP26008255",
                 {
-                    'stock_data': {
-                        'stock_1002': [{
-                            'part_to_breakpoint_id': 'PTB_1', 'quantity': 1
-                        }]
-                    }
+                    "answers": {"part_number_changed": False},
+                    "stock_data": {
+                        "stock_1002": [{
+                            "part_to_breakpoint_id": "PTB_1",
+                            "quantity": 1,
+                        }],
+                    },
                 },
                 None,
-                'update',
             )
-        assert session.commits == 0
+
         assert session.rollbacks == 1
-        assert session.closed == 1
-
-    def test_complete_invalid_checklist_returns_all_errors(self):
-        session = FakeSession(
-            breakpoint_row=make_breakpoint(), checklist=make_checklist()
-        )
-        api = self.service_with_session(session)
-        result = api.save_checklist('BP26008255', {}, None, 'complete')
-        assert result['success'] is False
-        assert result['status'] == 'completion_validation_error'
-        assert result['status_code'] == 400
-        assert len(result['details']) == 8
         assert session.commits == 0
         assert session.closed == 1
 
-    def test_complete_valid_checklist(self):
-        checklist = make_completed_checklist(checklist_status='in_progress')
-        session = FakeSession(
-            breakpoint_row=make_breakpoint(), checklist=checklist
-        )
-        api = self.service_with_session(session)
-        result = api.save_checklist(
-            'BP26008255', {}, 'USR_ADMIN', 'complete'
-        )
-        assert result['success'] is True
-        assert result['checklist']['checklist_status'] == 'completed'
-        assert result['checklist']['checklist_completed_by_user_id'] == 'USR_ADMIN'
-        assert result['checklist']['checklist_completed_at'] is not None
-        assert session.commits == 1
-
-    def test_complete_completed_checklist_is_idempotent(self):
-        session = FakeSession(
-            breakpoint_row=make_breakpoint(),
-            checklist=make_completed_checklist(),
-        )
-        api = self.service_with_session(session)
-        result = api.save_checklist('BP26008255', {}, None, 'complete')
-        assert result['success'] is True
-        assert result['message'] == 'Checklist is already completed'
-        assert session.commits == 0
-
-    def test_complete_with_changes_to_completed_checklist_returns_409(self):
-        session = FakeSession(
-            breakpoint_row=make_breakpoint(),
-            checklist=make_completed_checklist(),
-        )
-        api = self.service_with_session(session)
-        result = api.save_checklist(
-            'BP26008255',
-            {'answers': {'station_changed': True}},
-            None,
-            'complete',
-        )
-        assert result['status_code'] == 409
-        assert session.commits == 0
-
-    def test_database_error_rolls_back_and_returns_500(self):
-        session = FakeSession()
+    def test_create_database_error_rolls_back_and_returns_500(self):
+        session = FakeSession(breakpoint_row=make_breakpoint())
         session.raise_on_query = True
         api = self.service_with_session(session)
-        result = api.save_checklist('BP26008255', {}, None, 'create')
-        assert result['status'] == 'database_error'
-        assert result['status_code'] == 500
+
+        result = api.create_checklist("BP26008255", {}, None)
+
+        assert result["status"] == "database_error"
+        assert result["status_code"] == 500
         assert session.rollbacks == 1
         assert session.closed == 1
 
-    def test_unsupported_mode_is_rejected_before_opening_session(self):
-        api = BPChecklistAPI(Mock())
-        api._get_session = Mock()
-        with pytest.raises(ValueError, match='Unsupported'):
-            api.save_checklist('BP26008255', {}, None, 'delete')
-        api._get_session.assert_not_called()
 
-
-class TestReopenChecklist:
-    """Tests for reopening completed checklists."""
+class TestCompleteChecklistTransactions:
+    """Tests for confirmed completion of the active version."""
 
     @staticmethod
     def service_with_session(session):
@@ -992,39 +988,143 @@ class TestReopenChecklist:
         api._get_session = Mock(return_value=session)
         return api
 
-    def test_reopen_completed_checklist(self):
-        checklist = make_completed_checklist()
-        session = FakeSession(checklist=checklist)
+    def test_complete_requires_confirmation(self):
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            checklist=make_checklist(),
+        )
         api = self.service_with_session(session)
-        result = api.reopen_checklist('26008255', 'USR_ADMIN')
-        assert result['success'] is True
-        assert checklist.checklist_status == 'in_progress'
-        assert checklist.checklist_completed_at is None
-        assert checklist.checklist_completed_by_user_id is None
-        assert checklist.updated_by_user_id == 'USR_ADMIN'
+
+        result = api.complete_checklist("BP26008255", {}, None)
+
+        assert result["status"] == "confirmation_required"
+        assert result["status_code"] == 409
+        assert result["details"]["confirm_complete"] is True
+        assert result["details"]["version_number"] == 1
+        assert session.commits == 0
+
+    def test_complete_rejects_stale_expected_version(self):
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            checklist=make_checklist(version_number=2),
+        )
+        api = self.service_with_session(session)
+
+        result = api.complete_checklist(
+            "BP26008255",
+            {"expected_version": 1, "confirm_complete": True},
+            None,
+        )
+
+        assert result["status"] == "version_conflict"
+        assert result["status_code"] == 409
+        assert result["details"]["actual_version"] == 2
+        assert session.commits == 0
+
+    def test_complete_invalid_checklist_returns_all_errors(self):
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            checklist=make_checklist(),
+        )
+        api = self.service_with_session(session)
+
+        result = api.complete_checklist(
+            "BP26008255",
+            {"expected_version": 1, "confirm_complete": True},
+            None,
+        )
+
+        assert result["status"] == "completion_validation_error"
+        assert result["status_code"] == 400
+        assert "part_number_changed is required" in result["details"]
+        assert session.commits == 0
+
+    def test_complete_valid_checklist_uses_version_snapshots(self):
+        part_row = make_part_row(quantity=0)
+        checklist = make_completed_checklist(
+            checklist_status="in_progress",
+            part_number_changed=False,
+        )
+        snapshots = make_snapshots(part_rows=[part_row])
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            checklist=checklist,
+            part_rows=[part_row],
+            snapshots=snapshots,
+        )
+        api = self.service_with_session(session)
+
+        result = api.complete_checklist(
+            "BP26008255",
+            {"expected_version": 1, "confirm_complete": True},
+            "USR_EDITOR",
+        )
+
+        assert result["success"] is True
+        assert result["checklist"]["checklist_status"] == "completed"
+        assert result["checklist"]["version_number"] == 1
+        assert result["checklist"]["is_current"] is True
+        assert result["checklist"]["checklist_completed_by_user_id"] == (
+            "USR_EDITOR"
+        )
+        assert checklist.updated_by_user_id == "USR_EDITOR"
+        assert len(result["stock_data"]["stock_1001"]) == 1
         assert session.commits == 1
+        assert len(session.added) == 0
         assert session.closed == 1
 
-    def test_reopen_missing_checklist_returns_404(self):
-        session = FakeSession()
+    def test_complete_completed_checklist_is_idempotent(self):
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            checklist=make_completed_checklist(),
+        )
         api = self.service_with_session(session)
-        result = api.reopen_checklist('BP26008255', None)
-        assert result['status_code'] == 404
+
+        result = api.complete_checklist(
+            "BP26008255",
+            {"confirm_complete": True},
+            None,
+        )
+
+        assert result["success"] is True
+        assert result["message"] == "Checklist is already completed"
         assert session.commits == 0
 
-    def test_reopen_draft_returns_409(self):
-        session = FakeSession(checklist=make_checklist())
-        api = self.service_with_session(session)
-        result = api.reopen_checklist('BP26008255', None)
-        assert result['status'] == 'conflict'
-        assert result['status_code'] == 409
-        assert session.commits == 0
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"answers": {"station_changed": False}},
+            {"stock_data": {"stock_1002": []}},
+            {"superseded_reason": "not allowed"},
+        ],
+    )
+    def test_complete_rejects_modifications_before_opening_session(
+        self, payload
+    ):
+        api = BPChecklistAPI(Mock())
+        api._get_session = Mock()
+        payload["confirm_complete"] = True
 
-    def test_reopen_database_error_rolls_back(self):
-        session = FakeSession()
+        with pytest.raises(
+            ChecklistValidationError,
+            match="Completion does not accept",
+        ):
+            api.complete_checklist("BP26008255", payload, None)
+
+        api._get_session.assert_not_called()
+
+    def test_complete_database_error_rolls_back_and_returns_500(self):
+        session = FakeSession(breakpoint_row=make_breakpoint())
         session.raise_on_query = True
         api = self.service_with_session(session)
-        result = api.reopen_checklist('BP26008255', None)
-        assert result['status_code'] == 500
+
+        result = api.complete_checklist(
+            "BP26008255",
+            {"confirm_complete": True},
+            None,
+        )
+
+        assert result["status"] == "database_error"
+        assert result["status_code"] == 500
         assert session.rollbacks == 1
         assert session.closed == 1
