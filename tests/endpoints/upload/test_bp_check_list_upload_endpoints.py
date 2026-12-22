@@ -2,17 +2,18 @@
 # pylint: disable=missing-function-docstring,redefined-outer-name
 # pylint: disable=import-outside-toplevel,unnecessary-lambda
 """
-Flask endpoint tests for the Breakpoint Checklist API.
+Flask endpoint tests for the Breakpoint Checklist Upload API.
 
 Tests exercise real routing, JWT authentication, RBAC, JSON parsing, response
-serialization, and HTTP status mapping. The database-backed service is replaced
-by a Mock, so no PostgreSQL or Docker service is contacted.
+serialization, HTTP status mapping and removal of legacy checklist routes.
+The database-backed service is replaced by a Mock, so no PostgreSQL or Docker
+service is contacted.
 
-Version: 1.0.0
+Version: 2.0.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+, pytest 9.0+
 Maintainer: PLD Engineering Center
 Created: 2026-12-19
-Last Modified: 2026-12-19
+Last Modified: 2026-12-22
 License: MIT
 Status: Development
 """
@@ -57,23 +58,28 @@ def service(checklist_module, monkeypatch):
         'applied_filters': {},
         'data': [{'breakpoint_number': 'BP26008255'}],
     }
-    mock_service.get_checklist.return_value = {
-        'success': True,
-        'data': [{'breakpoint_number': 'BP26008255'}],
-        'checklist': {'exists': False, 'checklist_status': 'not_started'},
-        'stock_data': {},
-    }
-    mock_service.save_checklist.return_value = {
+    mock_service.create_checklist.return_value = {
         'success': True,
         'created': True,
         'breakpoint_number': 'BP26008255',
-        'checklist': {'exists': True, 'checklist_status': 'not_started'},
+        'checklist': {
+            'exists': True,
+            'checklist_status': 'in_progress',
+            'version_number': 1,
+            'is_current': True,
+        },
         'stock_data': {},
     }
-    mock_service.reopen_checklist.return_value = {
+    mock_service.complete_checklist.return_value = {
         'success': True,
         'breakpoint_number': 'BP26008255',
-        'checklist': {'exists': True, 'checklist_status': 'in_progress'},
+        'checklist': {
+            'exists': True,
+            'checklist_status': 'completed',
+            'version_number': 1,
+            'is_current': True,
+        },
+        'stock_data': {},
     }
     mock_service.get_filter_options.return_value = {
         'success': True,
@@ -83,6 +89,7 @@ def service(checklist_module, monkeypatch):
             'workshop_code': ['WELD'],
         },
         'date_formats': ['DD.MM.YYYY', 'YYYY-MM-DD'],
+        'status': ['active', 'completed', 'in_progress', 'inactive'],
     }
     monkeypatch.setattr(
         checklist_module, 'get_checklist_api', lambda: mock_service
@@ -127,11 +134,11 @@ class TestPublicEndpoints:
         response = client.get('/api/bp/checklist/health')
         assert response.status_code == 200
         body = response.get_json()
-        assert body['status'] == 'healthy'
-        assert body['service'] == 'BP Checklist API'
-        assert body['version'] == '1.0.0'
+        assert body['service'] == 'BP Checklist Upload API'
+        assert body['version'] == '2.0.0'
         assert body['database_status'] == 'connected'
-        assert body['features']['stock_snapshot'] is True
+        assert body['features']['versioned_stock_snapshots'] is True
+        assert body['features']['confirmed_checklist_completion'] is True
 
     def test_health_disconnected(self, client, checklist_module, monkeypatch):
         monkeypatch.setattr(checklist_module, 'get_engine', lambda: Mock())
@@ -145,10 +152,20 @@ class TestPublicEndpoints:
         response = client.get('/api/bp/checklist/')
         assert response.status_code == 200
         body = response.get_json()
-        assert body['name'] == 'BP Checklist API'
-        assert body['version'] == '1.0.0'
+        assert body['name'] == 'BP Checklist Upload API'
+        assert body['version'] == '2.0.0'
         assert 'date_from' in body['filters']
-        assert 'stock_data' in body['write_payload']
+        assert 'status' in body['filters']
+        assert 'stock_data' in body['create_payload']
+        assert body['complete_payload']['confirm_complete'] is True
+        assert not any(
+            endpoint.startswith('PATCH')
+            for endpoint in body['endpoints']
+        )
+        assert not any(
+            endpoint.endswith('/reopen')
+            for endpoint in body['endpoints']
+        )
 
 
 class TestAuthenticationAndRoles:
@@ -157,14 +174,11 @@ class TestAuthenticationAndRoles:
     @pytest.mark.parametrize(
         ('method', 'url'),
         [
-            ('get', SEARCH_URL),
-            ('post', SEARCH_URL),
-            ('get', CHECKLIST_URL),
-            ('post', CHECKLIST_URL),
-            ('patch', CHECKLIST_URL),
-            ('post', f'{CHECKLIST_URL}/complete'),
-            ('post', f'{CHECKLIST_URL}/reopen'),
-            ('get', '/api/bp/checklist/filter-options'),
+            ("get", SEARCH_URL),
+            ("post", SEARCH_URL),
+            ("post", CHECKLIST_URL),
+            ("post", f"{CHECKLIST_URL}/complete"),
+            ("get", "/api/bp/checklist/filter-options"),
         ],
     )
     def test_endpoint_without_token_returns_401(self, client, method, url):
@@ -174,10 +188,8 @@ class TestAuthenticationAndRoles:
     @pytest.mark.parametrize(
         ('method', 'url'),
         [
-            ('post', CHECKLIST_URL),
-            ('patch', CHECKLIST_URL),
-            ('post', f'{CHECKLIST_URL}/complete'),
-            ('post', f'{CHECKLIST_URL}/reopen'),
+            ("post", CHECKLIST_URL),
+            ("post", f"{CHECKLIST_URL}/complete"),
         ],
     )
     def test_viewer_cannot_write(
@@ -185,18 +197,13 @@ class TestAuthenticationAndRoles:
     ):
         response = getattr(client, method)(url, headers=viewer_headers, json={})
         assert response.status_code == 403
-        service.save_checklist.assert_not_called()
-        service.reopen_checklist.assert_not_called()
+        service.create_checklist.assert_not_called()
+        service.complete_checklist.assert_not_called()
 
     def test_viewer_can_search(self, client, viewer_headers, service):
         response = client.get(SEARCH_URL, headers=viewer_headers)
         assert response.status_code == 200
         service.search_breakpoints.assert_called_once()
-
-    def test_viewer_can_read_checklist(self, client, viewer_headers, service):
-        response = client.get(CHECKLIST_URL, headers=viewer_headers)
-        assert response.status_code == 200
-        service.get_checklist.assert_called_once_with('BP26008255')
 
     def test_viewer_can_read_filter_options(self, client, viewer_headers, service):
         response = client.get(
@@ -276,182 +283,246 @@ class TestSearchEndpoints:
         assert response.get_json()['data'] == []
 
 
-class TestChecklistReadAndCreate:
-    """Tests for checklist retrieval and creation."""
-
-    def test_get_checklist(self, client, viewer_headers, service):
-        response = client.get(CHECKLIST_URL, headers=viewer_headers)
-        assert response.status_code == 200
-        body = response.get_json()
-        assert body['checklist']['exists'] is False
-        assert body['checklist']['checklist_status'] == 'not_started'
-        service.get_checklist.assert_called_once_with('BP26008255')
-
-    def test_get_missing_checklist_returns_404(
-        self, client, viewer_headers, service
-    ):
-        service.get_checklist.return_value = {
-            'success': False,
-            'status': 'not_found',
-            'status_code': 404,
-            'error': 'Breakpoint BP26008255 not found',
-        }
-        response = client.get(CHECKLIST_URL, headers=viewer_headers)
-        assert response.status_code == 404
-        assert 'status_code' not in response.get_json()
+class TestChecklistCreate:
+    """Tests for checklist version 1 creation."""
 
     def test_create_returns_201_and_passes_user_id(
         self, client, editor_headers, service
     ):
-        payload = {'answers': {'part_number_changed': False}}
-        response = client.post(CHECKLIST_URL, headers=editor_headers, json=payload)
+        payload = {"answers": {"part_number_changed": False}}
+
+        response = client.post(
+            CHECKLIST_URL,
+            headers=editor_headers,
+            json=payload,
+        )
+
         assert response.status_code == 201
-        assert response.get_json()['created'] is True
-        service.save_checklist.assert_called_once_with(
-            'BP26008255', payload, 'USR_EDITOR', 'create'
+        assert response.get_json()["created"] is True
+        assert response.get_json()["checklist"]["version_number"] == 1
+        service.create_checklist.assert_called_once_with(
+            "BP26008255", payload, "USR_EDITOR"
         )
 
     def test_create_supports_checklist_alias(
         self, client, admin_headers, service
     ):
-        payload = {'checklist': {'station_changed': False}}
-        response = client.post(CHECKLIST_URL, headers=admin_headers, json=payload)
-        assert response.status_code == 201
-        service.save_checklist.assert_called_once_with(
-            'BP26008255', payload, 'USR_ADMIN', 'create'
+        payload = {"checklist": {"station_changed": False}}
+
+        response = client.post(
+            CHECKLIST_URL,
+            headers=admin_headers,
+            json=payload,
         )
 
-    def test_create_duplicate_returns_409(self, client, admin_headers, service):
-        service.save_checklist.return_value = {
-            'success': False,
-            'status': 'conflict',
-            'status_code': 409,
-            'error': 'Checklist already exists',
+        assert response.status_code == 201
+        service.create_checklist.assert_called_once_with(
+            "BP26008255", payload, "USR_ADMIN"
+        )
+
+    def test_create_duplicate_returns_409(
+        self, client, admin_headers, service
+    ):
+        service.create_checklist.return_value = {
+            "success": False,
+            "status": "conflict",
+            "status_code": 409,
+            "error": "Checklist already exists",
         }
-        response = client.post(CHECKLIST_URL, headers=admin_headers, json={})
+
+        response = client.post(
+            CHECKLIST_URL,
+            headers=admin_headers,
+            json={},
+        )
+
         assert response.status_code == 409
-        assert response.get_json()['status'] == 'conflict'
+        assert response.get_json()["status"] == "conflict"
+        assert "status_code" not in response.get_json()
 
-    def test_create_requires_json_body(self, client, admin_headers, service):
+    def test_create_requires_json_body(
+        self, client, admin_headers, service
+    ):
         response = client.post(CHECKLIST_URL, headers=admin_headers)
-        assert response.status_code == 400
-        assert 'JSON object body is required' in response.get_json()['error']
-        service.save_checklist.assert_not_called()
 
-    def test_create_rejects_json_array(self, client, admin_headers, service):
-        response = client.post(CHECKLIST_URL, headers=admin_headers, json=[])
         assert response.status_code == 400
-        service.save_checklist.assert_not_called()
+        assert "JSON object body is required" in response.get_json()["error"]
+        service.create_checklist.assert_not_called()
+
+    def test_create_rejects_json_array(
+        self, client, admin_headers, service
+    ):
+        response = client.post(
+            CHECKLIST_URL,
+            headers=admin_headers,
+            json=[],
+        )
+
+        assert response.status_code == 400
+        service.create_checklist.assert_not_called()
 
     def test_create_validation_error_returns_details(
         self, client, admin_headers, service, checklist_module
     ):
-        service.save_checklist.side_effect = (
+        service.create_checklist.side_effect = (
             checklist_module.ChecklistValidationError(
-                'Invalid checklist', details=['part_number_changed is required']
+                "Invalid checklist",
+                details=["part_number_changed is required"],
             )
         )
-        response = client.post(CHECKLIST_URL, headers=admin_headers, json={})
+
+        response = client.post(
+            CHECKLIST_URL,
+            headers=admin_headers,
+            json={},
+        )
+
         assert response.status_code == 400
-        assert response.get_json()['details'] == [
-            'part_number_changed is required'
+        assert response.get_json()["details"] == [
+            "part_number_changed is required"
         ]
 
 
 class TestChecklistWorkflowEndpoints:
-    """Tests for PATCH, complete, and reopen routes."""
+    """Tests for confirmed completion of the active checklist version."""
 
-    def test_patch_checklist(self, client, editor_headers, service):
-        service.save_checklist.return_value = {
-            'success': True,
-            'created': False,
-            'checklist': {'checklist_status': 'in_progress'},
-        }
-        payload = {
-            'stock_data': {
-                'stock_1002': [{'part_to_breakpoint_id': 'PTB_1', 'quantity': 37}]
-            }
-        }
-        response = client.patch(CHECKLIST_URL, headers=editor_headers, json=payload)
-        assert response.status_code == 200
-        assert response.get_json()['created'] is False
-        service.save_checklist.assert_called_once_with(
-            'BP26008255', payload, 'USR_EDITOR', 'update'
+    def test_complete_without_body_passes_empty_payload(
+        self, client, admin_headers, service
+    ):
+        response = client.post(
+            f"{CHECKLIST_URL}/complete",
+            headers=admin_headers,
         )
 
-    def test_patch_completed_checklist_returns_409(
+        assert response.status_code == 200
+        assert response.get_json()["checklist"]["checklist_status"] == (
+            "completed"
+        )
+        service.complete_checklist.assert_called_once_with(
+            "BP26008255", {}, "USR_ADMIN"
+        )
+
+    def test_complete_passes_confirmation_and_expected_version(
         self, client, editor_headers, service
     ):
-        service.save_checklist.return_value = {
-            'success': False,
-            'status': 'checklist_completed',
-            'status_code': 409,
-            'error': 'Completed checklist is read-only',
+        payload = {
+            "expected_version": 1,
+            "confirm_complete": True,
         }
-        response = client.patch(CHECKLIST_URL, headers=editor_headers, json={})
-        assert response.status_code == 409
-        assert response.get_json()['status'] == 'checklist_completed'
 
-    def test_complete_without_body(self, client, admin_headers, service):
-        service.save_checklist.return_value = {
-            'success': True,
-            'checklist': {'checklist_status': 'completed'},
-        }
-        response = client.post(f'{CHECKLIST_URL}/complete', headers=admin_headers)
-        assert response.status_code == 200
-        assert response.get_json()['checklist']['checklist_status'] == 'completed'
-        service.save_checklist.assert_called_once_with(
-            'BP26008255', {}, 'USR_ADMIN', 'complete'
-        )
-
-    def test_complete_with_final_answers(self, client, editor_headers, service):
-        service.save_checklist.return_value = {
-            'success': True,
-            'created': False,
-            'checklist': {'checklist_status': 'completed'},
-        }
-        payload = {'answers': {'staff_change_wl': 'No change'}}
         response = client.post(
-            f'{CHECKLIST_URL}/complete', headers=editor_headers, json=payload
+            f"{CHECKLIST_URL}/complete",
+            headers=editor_headers,
+            json=payload,
         )
+
         assert response.status_code == 200
-        service.save_checklist.assert_called_once_with(
-            'BP26008255', payload, 'USR_EDITOR', 'complete'
+        service.complete_checklist.assert_called_once_with(
+            "BP26008255", payload, "USR_EDITOR"
         )
+
+    def test_complete_confirmation_required_returns_409(
+        self, client, editor_headers, service
+    ):
+        service.complete_checklist.return_value = {
+            "success": False,
+            "status": "confirmation_required",
+            "status_code": 409,
+            "error": "Checklist completion requires explicit confirmation",
+            "details": {
+                "warning": "Completion finishes the active checklist version.",
+                "confirm_complete": True,
+                "version_number": 1,
+            },
+        }
+
+        response = client.post(
+            f"{CHECKLIST_URL}/complete",
+            headers=editor_headers,
+            json={},
+        )
+
+        assert response.status_code == 409
+        body = response.get_json()
+        assert body["status"] == "confirmation_required"
+        assert body["details"]["confirm_complete"] is True
+        assert "status_code" not in body
+
+    def test_complete_version_conflict_returns_409(
+        self, client, editor_headers, service
+    ):
+        service.complete_checklist.return_value = {
+            "success": False,
+            "status": "version_conflict",
+            "status_code": 409,
+            "error": "Checklist version has changed",
+            "details": {
+                "expected_version": 1,
+                "actual_version": 2,
+            },
+        }
+
+        response = client.post(
+            f"{CHECKLIST_URL}/complete",
+            headers=editor_headers,
+            json={
+                "expected_version": 1,
+                "confirm_complete": True,
+            },
+        )
+
+        assert response.status_code == 409
+        assert response.get_json()["details"]["actual_version"] == 2
 
     def test_complete_validation_failure_returns_400(
         self, client, editor_headers, service
     ):
-        service.save_checklist.return_value = {
-            'success': False,
-            'status': 'completion_validation_error',
-            'status_code': 400,
-            'error': 'Checklist cannot be completed',
-            'details': ['station_changed is required'],
+        service.complete_checklist.return_value = {
+            "success": False,
+            "status": "completion_validation_error",
+            "status_code": 400,
+            "error": "Checklist cannot be completed",
+            "details": ["station_changed is required"],
         }
+
         response = client.post(
-            f'{CHECKLIST_URL}/complete', headers=editor_headers, json={}
+            f"{CHECKLIST_URL}/complete",
+            headers=editor_headers,
+            json={"confirm_complete": True},
         )
+
         assert response.status_code == 400
-        assert response.get_json()['details'] == ['station_changed is required']
+        assert response.get_json()["details"] == [
+            "station_changed is required"
+        ]
 
-    def test_reopen_checklist(self, client, admin_headers, service):
-        response = client.post(f'{CHECKLIST_URL}/reopen', headers=admin_headers)
-        assert response.status_code == 200
-        assert response.get_json()['checklist']['checklist_status'] == 'in_progress'
-        service.reopen_checklist.assert_called_once_with(
-            'BP26008255', 'USR_ADMIN'
+
+class TestRemovedChecklistRoutes:
+    """Ensure read, patch and reopen are not exposed by upload API."""
+
+    def test_get_checklist_is_not_allowed(self, client, viewer_headers):
+        response = client.get(CHECKLIST_URL, headers=viewer_headers)
+
+        assert response.status_code == 405
+
+    def test_patch_checklist_is_not_allowed(self, client, editor_headers):
+        response = client.patch(
+            CHECKLIST_URL,
+            headers=editor_headers,
+            json={},
         )
 
-    def test_reopen_draft_returns_409(self, client, editor_headers, service):
-        service.reopen_checklist.return_value = {
-            'success': False,
-            'status': 'conflict',
-            'status_code': 409,
-            'error': 'Only a completed checklist can be reopened',
-        }
-        response = client.post(f'{CHECKLIST_URL}/reopen', headers=editor_headers)
-        assert response.status_code == 409
+        assert response.status_code == 405
+
+    def test_reopen_route_is_absent(self, client, admin_headers, service):
+        response = client.post(
+            f"{CHECKLIST_URL}/reopen",
+            headers=admin_headers,
+        )
+
+        assert response.status_code == 404
+        service.create_checklist.assert_not_called()
+        service.complete_checklist.assert_not_called()
 
 
 class TestErrorMapping:
