@@ -208,6 +208,14 @@ BP PIPELINE CONFIGURATION (for bp_dag.py, bp_mapper.py, bp_loader.py)
         PART_AFTER_COLS; attributes are optional for the loader)
         - ADD, DELETE, UPDATE, REPLACE
 
+BP CHECKLIST CONFIGURATION:
+
+    BP_CHECKLIST_STOCK_FIELDS: Canonical stock-location field names used
+        by checklist payloads, PartToBreakpoint and version stock snapshots.
+
+    BP_CHECKLIST_BOOLEAN_ANSWER_FIELDS: Boolean checklist answers,
+        including generated has_remains/completed fields for every stock.
+
 PRODUCTION PLAN UPLOAD CONFIGURATION:
 
     PRODUCTION_PLAN_FIXED_COLUMNS: Maps fixed Excel headers in row 3
@@ -345,11 +353,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.6.0
+Version: 2.7.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-19
+Last Modified: 2026-12-22
 License: MIT
 Status: Production
 """
@@ -596,6 +604,7 @@ MFT_TABLE_REQUIREMENTS: dict[str, list[str]] = {
         'color_name_ru'
     ],
 }
+
 
 # ========== BP PIPELINE CONFIGURATION ==============
 # For use in bp_dag.py, bp_mapper.py and bp_loader.py
@@ -914,6 +923,69 @@ PACKING_LIST_SHEET_NAME = '分箱'
 
 
 # ============================================================================
+# BP CHECKLIST — endpoints/base_bp_check_list.py
+# ============================================================================
+
+BP_CHECKLIST_STOCK_FIELDS = (
+    'stock_1001',
+    'stock_1002',
+    'stock_1005',
+    'stock_3029',
+    'stock_1003',
+    'stock_1604',
+    'stock_assembly_kit',
+    'stock_welding_kit',
+    'stock_assembly_buffer',
+    'stock_welding_buffer',
+)
+
+BP_CHECKLIST_BOOLEAN_ANSWER_FIELDS = (
+    'part_number_changed',
+    'bom_replaced_parts',
+    'bom_replaced_parts_confirmed',
+    'bom_new_parts',
+    'bom_new_parts_confirmed',
+    'bom_old_parts',
+    'bom_old_parts_confirmed',
+    'disposal_by_localization',
+    'checklist_interchangeable',
+    'require_disposal',
+    'impossible_disposal',
+    'package_size_changed',
+    'package_size_storage_adjustment',
+    'package_size_storage_confirmed',
+    'package_size_delivery_adjustment',
+    'package_size_delivery_confirmed',
+    'package_capacity_changed',
+    'package_capacity_storage_adjustment',
+    'package_capacity_storage_confirmed',
+    'package_capacity_delivery_adjustment',
+    'package_capacity_delivery_confirmed',
+    'station_changed',
+    'station_delivery_adjustment',
+    'station_delivery_confirmed',
+) + tuple(
+    f'{stock_field}_{suffix}'
+    for stock_field in BP_CHECKLIST_STOCK_FIELDS
+    for suffix in ('has_remains', 'completed')
+)
+
+BP_CHECKLIST_TEXT_ANSWER_FIELDS = (
+    "bom_replaced_parts_comment",
+    "bom_new_parts_comment",
+    "bom_old_parts_comment",
+    "package_size_storage_comment",
+    "package_size_delivery_comment",
+    "package_capacity_storage_comment",
+    "package_capacity_delivery_comment",
+    "station_delivery_comment",
+    "staff_change_wl",
+    "staff_change_dl",
+    "equipment_change_wl",
+    "equipment_change_dl",
+)
+
+# ============================================================================
 # PRODUCTION PLAN UPLOAD — endpoints/upload/production_plan_upload_api.py
 # ============================================================================
 
@@ -1030,6 +1102,7 @@ PRODUCTION_PLAN_LOGICAL_KEY_FIELDS = (
     'engine_id',
     'transmission_id',
 )
+
 
 # ============================================================================
 # PRODUCTION PLAN DISPLAY — endpoints/display/production_plan_display_api.py
@@ -1150,6 +1223,7 @@ FIELD_TO_DOMAIN: dict[str, str] = {
     'color_name_ch': CHANGE_DOMAINS['COLOR'],
     'color_name_ru': CHANGE_DOMAINS['COLOR'],
 }
+
 
 # ============================================================================
 # ENUM COLUMN MAPPING (single source of truth for enum_validator)
