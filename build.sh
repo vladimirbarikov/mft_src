@@ -47,6 +47,7 @@
 #        GROUP 10: API Services (mft-upload-api, mft-display-api, bp-display-api,
 #                  part-history-api, mft-modify-api, bp-upload-api,
 #                  bp-interaction-api, bp-modify-api, bp-check-list-upload-api,
+#                  bp-check-list-display-api, bp-check-list-modify-api,
 #                  production-plan-upload-api, production-plan-modify-api,
 #                  production-plan-display-api)
 #
@@ -61,6 +62,8 @@
 #   - BP Interaction API:          http://localhost:5006
 #   - BP Modify API:               http://localhost:5007
 #   - BP Checklist Upload API:     http://localhost:5011
+#   - BP Checklist Display API:    http://localhost:5012
+#   - BP Checklist Modify API:     http://localhost:5013
 #   - Production Plan Upload API:  http://localhost:5008
 #   - Production Plan Modify API:  http://localhost:5009
 #   - Production Plan Display API: http://localhost:5010
@@ -78,6 +81,14 @@
 #   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
+#   3.9.0 - Added checklist display and modify APIs to GROUP 10:
+#         - Read-only active/historical checklist display on port 5012
+#           (endpoints/display/bp_check_list_display_api.py)
+#         - Versioned checklist modification and completion on port 5013
+#           (endpoints/modify/bp_check_list_modify_api.py)
+#         - Both services depend on db_initializer and db only
+#         - Require BP_CHECK_LIST_DISPLAY_API_PORT and
+#           BP_CHECK_LIST_MODIFY_API_PORT in .env
 #   3.8.0 - Added bp-check-list-upload-api service to GROUP 10:
 #         - Breakpoint checklist search and transactional persistence on port 5011
 #           (endpoints/upload/bp_check_list_upload_api.py)
@@ -151,7 +162,7 @@ API_IMAGE="mft-api:3.12.3-slim"
 DB_INIT_IMAGE="mft-db-initializer:1.0.0"
 
 echo -e "${YELLOW}========================================${NC}"
-echo -e "${YELLOW}   MFT Project Build Script v3.8.0${NC}"
+echo -e "${YELLOW}   MFT Project Build Script v3.9.0${NC}"
 echo -e "${YELLOW}   Airflow 3.0.6${NC}"
 echo -e "${YELLOW}========================================${NC}"
 
@@ -526,6 +537,8 @@ create_containers_sequentially() {
         "bp-interaction-api"
         "bp-modify-api"
         "bp-check-list-upload-api"
+        "bp-check-list-display-api"
+        "bp-check-list-modify-api"
         "production-plan-upload-api"
         "production-plan-modify-api"
         "production-plan-display-api"
@@ -808,6 +821,8 @@ show_next_steps() {
     echo -e "  BP Interaction API:          ${GREEN}http://localhost:5006${NC}"
     echo -e "  BP Modify API:               ${GREEN}http://localhost:5007${NC}"
     echo -e "  BP Checklist Upload API:     ${GREEN}http://localhost:5011${NC}"
+    echo -e "  BP Checklist Display API:    ${GREEN}http://localhost:5012${NC}"
+    echo -e "  BP Checklist Modify API:     ${GREEN}http://localhost:5013${NC}"
     echo -e "  Production Plan Upload API:  ${GREEN}http://localhost:5008${NC}"
     echo -e "  Production Plan Modify API:  ${GREEN}http://localhost:5009${NC}"
     echo -e "  Production Plan Display API: ${GREEN}http://localhost:5010${NC}"
@@ -831,6 +846,8 @@ show_next_steps() {
     echo -e "  Test bp-interaction-api:             ${GREEN}curl http://localhost:5006/api/bp/interaction/health${NC}"
     echo -e "  Test bp-modify-api:                  ${GREEN}curl http://localhost:5007/api/bp/modify/health${NC}"
     echo -e "  Test bp-check-list-upload-api:       ${GREEN}curl http://localhost:5011/api/bp/checklist/health${NC}"
+    echo -e "  Test bp-check-list-display-api:      ${GREEN}curl http://localhost:5012/api/bp/checklist/display/health${NC}"
+    echo -e "  Test bp-check-list-modify-api:       ${GREEN}curl http://localhost:5013/api/bp/checklist/modify/health${NC}"
     echo -e "  Test production-plan-upload-api:     ${GREEN}curl http://localhost:5008/api/production-plan/upload/health${NC}"
     echo -e "  Test production-plan-modify-api:     ${GREEN}curl http://localhost:5009/api/production-plan/modify/health${NC}"
     echo -e "  Test production-plan-display-api:    ${GREEN}curl http://localhost:5010/api/production-plan/display/health${NC}"
