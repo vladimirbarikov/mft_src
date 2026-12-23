@@ -7,11 +7,11 @@ Tests exercise real routing, JWT/RBAC, optimistic concurrency payloads,
 administrator correction, no-op status mapping and confirmed completion.
 The database-backed service is replaced by a Mock.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 3.0.3+, pytest 9.0+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
-Last Modified: 2026-12-22
+Last Modified: 2026-12-23
 License: MIT
 Status: Development
 """
@@ -143,7 +143,7 @@ class TestPublicEndpoints:
         body = response.get_json()
         assert body["status"] == "healthy"
         assert body["service"] == "BP Checklist Modify API"
-        assert body["version"] == "1.0.0"
+        assert body["version"] == "1.0.1"
         assert body["database_status"] == "connected"
         assert body["features"]["no_op_detection"] is True
         assert body["features"]["admin_completed_correction"] is True
@@ -172,7 +172,7 @@ class TestPublicEndpoints:
         assert response.status_code == 200
         body = response.get_json()
         assert body["name"] == "BP Checklist Modify API"
-        assert body["version"] == "1.0.0"
+        assert body["version"] == "1.0.1"
         assert body["modify_payload"]["expected_version"] == 1
         assert body["complete_payload"]["confirm_complete"] is True
         assert "Reopen is not supported" in body["notes"]
