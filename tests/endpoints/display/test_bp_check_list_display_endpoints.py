@@ -4,14 +4,14 @@
 Flask endpoint tests for the Breakpoint Checklist Display API.
 
 Tests exercise real read-only routing, JWT authentication, response mapping,
-active and historical version endpoints, search and removal of write methods.
+active and historical version endpoints, search and removal of write methods, XLSX export.
 The database-backed service is replaced by a Mock.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+, pytest 9.0+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
-Last Modified: 2026-12-22
+Last Modified: 2026-12-23
 License: MIT
 Status: Development
 """
@@ -164,7 +164,8 @@ CHECKLIST_URL = (
 )
 VERSIONS_URL = f"{CHECKLIST_URL}/versions"
 VERSION_URL = f"{VERSIONS_URL}/1"
-
+EXPORT_URL = f"{CHECKLIST_URL}/export"
+VERSION_EXPORT_URL = f"{VERSION_URL}/export"
 
 class TestPublicEndpoints:
     """Tests for endpoints that do not require JWT."""
@@ -187,10 +188,11 @@ class TestPublicEndpoints:
         body = response.get_json()
         assert body["status"] == "healthy"
         assert body["service"] == "BP Checklist Display API"
-        assert body["version"] == "1.0.0"
+        assert body["version"] == "1.1.0"
         assert body["database_status"] == "connected"
         assert body["features"]["read_only"] is True
         assert body["features"]["checklist_version_history"] is True
+        assert body["features"]["checklist_excel_export"] is True
 
     def test_health_disconnected(
         self, client, checklist_display_module, monkeypatch
@@ -216,7 +218,7 @@ class TestPublicEndpoints:
         assert response.status_code == 200
         body = response.get_json()
         assert body["name"] == "BP Checklist Display API"
-        assert body["version"] == "1.0.0"
+        assert body["version"] == "1.1.0"
         assert body["filters"]["status"] == [
             "active", "completed", "in_progress", "inactive"
         ]
@@ -239,6 +241,8 @@ class TestAuthenticationAndReadAccess:
             ("get", VERSIONS_URL),
             ("get", VERSION_URL),
             ("get", f"{BASE_URL}/filter-options"),
+            ("get", EXPORT_URL),
+            ("get", VERSION_EXPORT_URL),
         ],
     )
     def test_endpoint_without_token_returns_401(
@@ -442,6 +446,101 @@ class TestChecklistReadEndpoints:
 
         assert response.status_code == 404
         service.get_checklist_version.assert_not_called()
+
+
+class TestExcelExportEndpoints:
+    """Tests for active and historical XLSX downloads."""
+
+    @staticmethod
+    def export_result(tmp_path, filename: str) -> dict:
+        """Create a temporary downloadable file and export metadata."""
+        file_path = tmp_path / filename
+        file_path.write_bytes(b"XLSX test content")
+        return {
+            "success": True,
+            "file_path": str(file_path),
+            "filename": filename,
+            "row_count": 20,
+        }
+
+    def test_active_checklist_download(
+        self,
+        client,
+        viewer_headers,
+        service,
+        tmp_path,
+    ):
+        service.export_checklist.return_value = self.export_result(
+            tmp_path,
+            "checklist_v2.xlsx",
+        )
+
+        response = client.get(EXPORT_URL, headers=viewer_headers)
+
+        assert response.status_code == 200
+        assert response.data == b"XLSX test content"
+        assert response.mimetype == (
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        )
+        disposition = response.headers["Content-Disposition"]
+        assert "attachment;" in disposition
+        assert "checklist_v2.xlsx" in disposition
+        service.export_checklist.assert_called_once_with("BP26008255")
+
+    def test_explicit_inactive_version_download(
+        self,
+        client,
+        editor_headers,
+        service,
+        tmp_path,
+    ):
+        service.export_checklist_version.return_value = self.export_result(
+            tmp_path,
+            "checklist_v1_completed.xlsx",
+        )
+
+        response = client.get(
+            VERSION_EXPORT_URL,
+            headers=editor_headers,
+        )
+
+        assert response.status_code == 200
+        assert response.data == b"XLSX test content"
+        assert response.mimetype == (
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        )
+        disposition = response.headers["Content-Disposition"]
+        assert "attachment;" in disposition
+        assert "checklist_v1_completed.xlsx" in disposition
+        service.export_checklist_version.assert_called_once_with(
+            "BP26008255",
+            1,
+        )
+
+    def test_missing_export_version_returns_404(
+        self,
+        client,
+        viewer_headers,
+        service,
+    ):
+        service.export_checklist_version.return_value = {
+            "success": False,
+            "status": "not_found",
+            "status_code": 404,
+            "error": "Checklist version not found",
+        }
+
+        response = client.get(
+            VERSION_EXPORT_URL,
+            headers=viewer_headers,
+        )
+
+        assert response.status_code == 404
+        assert response.is_json
+        assert response.get_json()["status"] == "not_found"
+        assert "status_code" not in response.get_json()
 
 
 class TestReadOnlyRoutes:
