@@ -7,7 +7,7 @@ Uses fake sessions and ORM-shaped objects without PostgreSQL, Flask requests,
 Docker or external services. Covers replacement versions, independent stock
 snapshots, no-op behavior, optimistic concurrency and administrator correction.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, pytest 9.0+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
@@ -114,6 +114,7 @@ class FakeSession:
         self.commits = 0
         self.rollbacks = 0
         self.flushes = 0
+        self.events: list[tuple[str, Any]] = []
         self.closed = 0
 
     def query(self, model: Any) -> FakeQuery:
@@ -134,6 +135,7 @@ class FakeSession:
     def add(self, instance: Any) -> None:
         self.added.append(instance)
         if isinstance(instance, BreakpointChecklistData):
+            self.events.append(("add_checklist", instance.is_current))
             self.target_checklist = instance
         elif isinstance(instance, BreakpointChecklistStockData):
             instance.part_to_breakpoint = next(
@@ -144,6 +146,10 @@ class FakeSession:
             self.snapshots.append(instance)
 
     def flush(self) -> None:
+        source_is_current = (
+            self.checklist.is_current if self.checklist else None
+        )
+        self.events.append(("flush", source_is_current))
         self.flushes += 1
         target = self.target_checklist
         if target is not None and not target.checklist_id:
@@ -359,6 +365,35 @@ class TestVersionCreation:
         assert target.created_by_user_id == "USR_EDITOR"
         assert session.commits == 1
         assert session.closed == 1
+
+    def test_source_is_flushed_inactive_before_active_target_insert(self):
+        part_row = make_part_row()
+        session = FakeSession(
+            breakpoint_row=make_breakpoint(),
+            checklist=make_checklist(),
+            part_rows=[part_row],
+            snapshots=make_snapshots(part_rows=[part_row]),
+        )
+        service = service_with_session(session)
+
+        service.modify_checklist(
+            "BP26008255",
+            {
+                "expected_version": 1,
+                "answers": {"staff_change_wl": "Updated"},
+            },
+            "USR_EDITOR",
+            False,
+        )
+
+        checklist_events = [
+            event for event in session.events
+            if event[0] in {"flush", "add_checklist"}
+        ]
+        assert checklist_events[:2] == [
+            ("flush", False),
+            ("add_checklist", True),
+        ]
 
     def test_unchanged_answers_are_copied_to_target(self):
         part_row = make_part_row()
