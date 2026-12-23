@@ -10,19 +10,21 @@ by checklist_id to avoid multiplying checklist rows.
 Endpoints (base URL: /api/bp/checklist/display):
     GET/POST /breakpoints/search
     GET      /breakpoints/<breakpoint_number>/checklist
+    GET      /breakpoints/<breakpoint_number>/checklist/export
     GET      /breakpoints/<breakpoint_number>/checklist/versions
     GET      /breakpoints/<breakpoint_number>/checklist/versions/<version_number>
+    GET      /breakpoints/<breakpoint_number>/checklist/versions/<version_number>/export
     GET      /filter-options
     GET      /health
     GET      /
 
 No endpoint creates, modifies, completes, reopens or deletes checklist data.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
-Last Modified: 2026-12-22
+Last Modified: 2026-12-23
 License: MIT
 Status: Development
 """
@@ -35,7 +37,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, cast
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 from sqlalchemy import desc, func
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -77,11 +79,15 @@ from endpoints.base_modify_api import (
 logger = get_logger(__name__)
 
 API_NAME = "BP Checklist Display API"
-API_VERSION = "1.0.0"
+API_VERSION = "1.1.0"
 FLASK_HOST = os.getenv("FLASK_HOST", "0.0.0.0")
 FLASK_PORT = int(os.getenv("BP_CHECK_LIST_DISPLAY_API_PORT", "5012"))
 FLASK_DEBUG = os.getenv("FLASK_DEBUG", "false").lower() == "true"
 MOSCOW_TZ = zoneinfo.ZoneInfo("Europe/Moscow")
+XLSX_MIMETYPE = (
+    "application/vnd.openxmlformats-officedocument."
+    "spreadsheetml.sheet"
+)
 
 checklist_display_bp = Blueprint(
     "bp_check_list_display",
@@ -160,18 +166,19 @@ class BPChecklistDisplayAPI(BaseBPChecklistAPI):
         session: Any,
         normalized: str,
         version_number: Optional[int] = None,
+        current_only: bool = True,
     ) -> Any:
-        """Select the active version or one explicit historical version."""
+        """Select active, explicit or unrestricted checklist versions."""
         query = session.query(BreakpointChecklistDisplayView).filter(
             func.upper(
                 BreakpointChecklistDisplayView.breakpoint_number
             ) == normalized
         )
-        if version_number is None:
+        if version_number is None and current_only:
             query = query.filter(
                 BreakpointChecklistDisplayView.is_current.is_(True)
             )
-        else:
+        elif version_number is not None:
             query = query.filter(
                 BreakpointChecklistDisplayView.version_number
                 == version_number
@@ -230,6 +237,62 @@ class BPChecklistDisplayAPI(BaseBPChecklistAPI):
         parsed_version = parse_version_number(version_number)
         return self._get_checklist(breakpoint_number, parsed_version)
 
+    def _export_checklist(
+        self,
+        breakpoint_number: str,
+        version_number: Optional[int],
+    ) -> Dict[str, Any]:
+        """Export one checklist version as flat checklist-stock rows."""
+        normalized = normalize_breakpoint_number(breakpoint_number)
+        result = self._get_checklist(normalized, version_number)
+        if not result.get("success"):
+            return result
+
+        checklist = result["checklist"]
+        rows: list[Dict[str, Any]] = []
+        for stock_location, entries in result["stock_data"].items():
+            for entry in entries:
+                exported_row = dict(checklist)
+                exported_row.update({
+                    "stock_location": stock_location,
+                    "part_to_breakpoint_id": (
+                        entry["part_to_breakpoint_id"]
+                    ),
+                    "part_number": entry["part_number"],
+                    "quantity": entry["quantity"],
+                })
+                rows.append(exported_row)
+
+        return self.export_to_excel(
+            data=rows,
+            filters={
+                "breakpoint_number": normalized,
+                "version_number": checklist["version_number"],
+                "is_current": checklist["is_current"],
+                "checklist_status": checklist["checklist_status"],
+            },
+            prefix=(
+                f"bp_checklist_{normalized}_"
+                f"v{checklist['version_number']}"
+            ),
+        )
+
+    def export_checklist(
+        self,
+        breakpoint_number: str,
+    ) -> Dict[str, Any]:
+        """Export the active checklist regardless of workflow status."""
+        return self._export_checklist(breakpoint_number, None)
+
+    def export_checklist_version(
+        self,
+        breakpoint_number: str,
+        version_number: Any,
+    ) -> Dict[str, Any]:
+        """Export any active or inactive checklist version."""
+        parsed_version = parse_version_number(version_number)
+        return self._export_checklist(breakpoint_number, parsed_version)
+
     def get_checklist_versions(
         self,
         breakpoint_number: str,
@@ -238,7 +301,11 @@ class BPChecklistDisplayAPI(BaseBPChecklistAPI):
         normalized = normalize_breakpoint_number(breakpoint_number)
 
         def query(session: Any) -> Dict[str, Any]:
-            rows = self._view_query(session, normalized).order_by(
+            rows = self._view_query(
+                session,
+                normalized,
+                current_only=False,
+            ).order_by(
                 desc(BreakpointChecklistDisplayView.version_number)
             ).all()
             if not rows:
@@ -325,6 +392,18 @@ def get_json_body(required: bool = False) -> Dict[str, Any]:
     return payload
 
 
+def send_excel_export(result: Dict[str, Any]) -> Any:
+    """Return a successful XLSX export or its existing error response."""
+    if not result.get("success"):
+        return result
+    return send_file(
+        result["file_path"],
+        as_attachment=True,
+        download_name=result["filename"],
+        mimetype=XLSX_MIMETYPE,
+    )
+
+
 @checklist_display_bp.route(
     "/breakpoints/search", methods=["GET", "POST"]
 )
@@ -351,6 +430,21 @@ def search_breakpoints_endpoint() -> Dict[str, Any]:
 def get_checklist_endpoint(breakpoint_number: str) -> Dict[str, Any]:
     """Return the active checklist version."""
     return get_checklist_display_api().get_checklist(breakpoint_number)
+
+
+@checklist_display_bp.route(
+    "/breakpoints/<string:breakpoint_number>/checklist/export",
+    methods=["GET"],
+)
+@rate_limit()
+@jwt_required
+@handle_api_response
+def export_checklist_endpoint(breakpoint_number: str) -> Any:
+    """Download the active checklist and its stock snapshots."""
+    result = get_checklist_display_api().export_checklist(
+        breakpoint_number
+    )
+    return send_excel_export(result)
 
 
 @checklist_display_bp.route(
@@ -387,6 +481,26 @@ def get_checklist_version_endpoint(
     )
 
 
+@checklist_display_bp.route(
+    "/breakpoints/<string:breakpoint_number>/checklist/versions/"
+    "<int:version_number>/export",
+    methods=["GET"],
+)
+@rate_limit()
+@jwt_required
+@handle_api_response
+def export_checklist_version_endpoint(
+    breakpoint_number: str,
+    version_number: int,
+) -> Any:
+    """Download any active or inactive checklist version."""
+    result = get_checklist_display_api().export_checklist_version(
+        breakpoint_number,
+        version_number,
+    )
+    return send_excel_export(result)
+
+
 @checklist_display_bp.route("/filter-options", methods=["GET"])
 @jwt_required
 @handle_api_response
@@ -416,6 +530,7 @@ def health_check() -> Tuple[Any, int]:
             "checklist_version_history": True,
             "versioned_stock_snapshots": True,
             "read_only": True,
+            "checklist_excel_export": True,
         },
     }), 200
 
@@ -443,6 +558,12 @@ def api_documentation() -> Tuple[Any, int]:
                 "ENUM and checklist status filter values"
             ),
             "GET /api/bp/checklist/display/health": "Health check",
+            "GET /api/bp/checklist/display/breakpoints/{bp}/checklist/"
+            "export": "Export the active checklist to XLSX",
+            "GET /api/bp/checklist/display/breakpoints/{bp}/checklist/"
+            "versions/{version_number}/export": (
+                "Export any active or inactive checklist version to XLSX"
+            ),
         },
         "filters": {
             "breakpoint_number": "BPXXXXXXXX or XXXXXXXX, exact match",
@@ -462,6 +583,8 @@ def api_documentation() -> Tuple[Any, int]:
             "Version history contains metadata without answers or stocks",
             "Each version response includes its immutable stock snapshot",
             "Generic audit fields are excluded from view serialization",
+            "XLSX export supports active/inactive and in_progress/completed versions",
+            "Each XLSX row contains checklist answers and one stock snapshot",
         ],
     }), 200
 
