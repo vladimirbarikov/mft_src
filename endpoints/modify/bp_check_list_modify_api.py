@@ -18,7 +18,7 @@ Endpoints (base URL: /api/bp/checklist/modify):
 
 Checklist search and visualization belong to the upload and display APIs.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, Flask 3.0.3+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
@@ -83,7 +83,7 @@ from endpoints.base_modify_api import (
 logger = get_logger(__name__)
 
 API_NAME = "BP Checklist Modify API"
-API_VERSION = "1.0.0"
+API_VERSION = "1.0.1"
 FLASK_HOST = os.getenv("FLASK_HOST", "0.0.0.0")
 FLASK_PORT = int(os.getenv("BP_CHECK_LIST_MODIFY_API_PORT", "5013"))
 FLASK_DEBUG = os.getenv("FLASK_DEBUG", "false").lower() == "true"
@@ -401,6 +401,15 @@ class BPChecklistModifyAPI(BaseBPChecklistAPI):
                 user_id,
             )
 
+            source.is_current = False
+            source.superseded_by_checklist_id = None
+            source.superseded_reason = (
+                superseded_reason or "Checklist modification"
+            )
+            if user_id:
+                source.updated_by_user_id = user_id
+            session.flush()
+
             target = BreakpointChecklistData()
             target.breakpoint_id = breakpoint_row.breakpoint_id
             target.version_number = source.version_number + 1
@@ -416,14 +425,7 @@ class BPChecklistModifyAPI(BaseBPChecklistAPI):
 
             session.add(target)
             session.flush()
-
-            source.is_current = False
             source.superseded_by_checklist_id = target.checklist_id
-            source.superseded_reason = (
-                superseded_reason or "Checklist modification"
-            )
-            if user_id:
-                source.updated_by_user_id = user_id
 
             self._create_stock_snapshots(
                 session,
