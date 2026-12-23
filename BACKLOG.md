@@ -250,8 +250,22 @@ uploads must fail closed until a working scanner is available.
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
 
+_2026-12-23_
+- ✅ **Flush inactive checklist before inserting active replacement**
+  (`endpoints/modify/bp_check_list_modify_api.py`, 2026-12-23) —
+  Fixed replacement-version creation to deactivate and flush the source
+  before inserting the new active row, preventing violations of
+  `uq_checklist_current_per_breakpoint`. Added a regression test
+  for the required flush order and verified the workflow against PostgreSQL.
+
+- ✅ **Return complete checklist version history**
+  (`endpoints/display/bp_check_list_display_api.py`, 2026-12-23) —
+  Fixed the history query to omit both active-only and null-version filters,
+  returning every active and inactive version in descending order.
+  Added regression assertions and verified a three-version chain through the display endpoint.
+
 _2026-12-19_
-- [x] **Case-sensitive breakpoint lookup in checklist API**
+- ✅ **Case-sensitive breakpoint lookup in checklist API**
   (`endpoints/upload/bp_check_list_upload_api.py`, 2026-12-21) —
   Fixed lookup of loader-normalized lowercase breakpoint numbers
   by applying case-insensitive comparison in search, save,
@@ -284,7 +298,7 @@ _2026-12-18_
   report formatting and normalized invalid ZIP archives to `ValueError`.
   Added regression tests for both scenarios.
 
-- [x] **Health endpoint reported incorrect service version**
+- ✅ **Health endpoint reported incorrect service version**
   (`endpoints/upload/production_plan_upload_api.py`, 2026-12-18) — 
   corrected the reported version from 1.1.0 to 1.0.0
   and added a regression assertion to the health endpoint test.
