@@ -6,11 +6,11 @@ Unit tests for the read-only Breakpoint Checklist Display API.
 Uses lightweight ORM-shaped objects and fake sessions. No PostgreSQL, Flask
 request context, Docker or external service is required.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, pytest 9.0+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
-Last Modified: 2026-12-22
+Last Modified: 2026-12-23
 License: MIT
 Status: Development
 """
@@ -338,6 +338,13 @@ class TestVersionHistory:
             for expression in session.view_queries[0].orderings
         )
         assert "DESC" in orderings.upper()
+        filters = " ".join(
+            str(expression)
+            for expression in session.view_queries[0].filters
+        )
+        assert "upper" in filters.lower()
+        assert "is_current" not in filters
+        assert "version_number" not in filters
 
     def test_empty_version_history_returns_404(self):
         session = FakeSession()
@@ -347,6 +354,90 @@ class TestVersionHistory:
 
         assert result["status"] == "not_found"
         assert result["status_code"] == 404
+
+
+class TestExcelExport:
+    """Tests for flat XLSX exports of every version and status."""
+
+    @staticmethod
+    def mock_export(service: BPChecklistDisplayAPI) -> Mock:
+        """Replace file generation while capturing flattened rows."""
+        export_mock = Mock(return_value={
+            "success": True,
+            "file_path": "/tmp/checklist.xlsx",
+            "filename": "checklist.xlsx",
+            "row_count": len(STOCK_FIELDS),
+        })
+        service.export_to_excel = export_mock
+        return export_mock
+
+    def test_active_checklist_export_uses_active_lookup(self):
+        session = FakeSession(
+            view_rows=[make_view_row()],
+            snapshots=make_snapshots(quantity=Decimal("12.500")),
+        )
+        service = service_with_session(session)
+        export_mock = self.mock_export(service)
+
+        result = service.export_checklist("BP26008255")
+
+        assert result["success"] is True
+        exported_rows = export_mock.call_args.kwargs["data"]
+        assert len(exported_rows) == len(STOCK_FIELDS)
+        assert exported_rows[0]["version_number"] == 1
+        assert exported_rows[0]["quantity"] == 12.5
+        assert exported_rows[0]["stock_location"] == STOCK_FIELDS[0]
+        filters = " ".join(
+            str(expression)
+            for expression in session.view_queries[0].filters
+        )
+        assert "is_current" in filters
+
+    @pytest.mark.parametrize(
+        ("is_current", "checklist_status"),
+        [
+            (True, "in_progress"),
+            (True, "completed"),
+            (False, "in_progress"),
+            (False, "completed"),
+        ],
+    )
+    def test_explicit_version_export_allows_every_state(
+        self,
+        is_current: bool,
+        checklist_status: str,
+    ):
+        session = FakeSession(
+            view_rows=[make_view_row(
+                version_number=2,
+                is_current=is_current,
+                checklist_status=checklist_status,
+            )],
+            snapshots=make_snapshots(),
+        )
+        service = service_with_session(session)
+        export_mock = self.mock_export(service)
+
+        result = service.export_checklist_version("BP26008255", 2)
+
+        assert result["success"] is True
+        exported_rows = export_mock.call_args.kwargs["data"]
+        assert len(exported_rows) == len(STOCK_FIELDS)
+        assert all(
+            row["is_current"] is is_current
+            and row["checklist_status"] == checklist_status
+            for row in exported_rows
+        )
+        export_filters = export_mock.call_args.kwargs["filters"]
+        assert export_filters["version_number"] == 2
+        assert export_filters["is_current"] is is_current
+        assert export_filters["checklist_status"] == checklist_status
+        query_filters = " ".join(
+            str(expression)
+            for expression in session.view_queries[0].filters
+        )
+        assert "version_number" in query_filters
+        assert "is_current" not in query_filters
 
 
 class TestReadOnlyContract:
