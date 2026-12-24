@@ -942,6 +942,27 @@ services:
       retries: 3
       start_period: 30s
 
+  bp-monitoring-api:
+    <<: *api-common
+    container_name: bp_monitoring_api
+    environment:
+      <<: *api-env
+      BP_MONITORING_API_PORT: ${BP_MONITORING_API_PORT:-5014}
+    command: python /app/endpoints/display/bp_monitoring_api.py
+    ports:
+      - "5014:5014"
+    depends_on:
+      db_initializer:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5014/api/bp/monitoring/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   bp-check-list-upload-api:
     <<: *api-common
     container_name: bp_check_list_upload_api
