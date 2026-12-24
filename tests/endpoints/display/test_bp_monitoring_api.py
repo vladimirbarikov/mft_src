@@ -5,7 +5,7 @@ Unit tests for Breakpoint Monitoring API service and XLSX export.
 Uses ORM-shaped lightweight objects and mocked database access. No PostgreSQL,
 Docker, Flask request context or external service is required.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, pytest 9.0+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-24
@@ -415,6 +415,117 @@ class TestSequenceViolations:
             for item in result
         )
 
+    def test_unproduced_batches_use_any_date_after_violation(self, service):
+        batches = {
+            'RKY2001': {date(2026, 11, 10)},
+            'RKY2011': {
+                date(2026, 11, 5),
+                date(2026, 11, 6),
+            },
+            'RKY1999': {
+                date(2026, 11, 5),
+                date(2026, 11, 6),
+            },
+            'RKY1998': {date(2026, 11, 7)},
+            'RKY1997': {date(2026, 11, 5)},
+            'RKY1996': {date(2026, 11, 4)},
+            'RBA1999': {date(2026, 11, 8)},
+            'RKY2002': {date(2026, 11, 8)},
+        }
+
+        result = service._unproduced_batches(
+            batches=batches,
+            planned_prefix='RKY',
+            planned_sequence=2001,
+            violation_date=date(2026, 11, 5),
+        )
+
+        assert result == [
+            {
+                'batch': 'RKY1998',
+                'production_dates_after_violation': ['2026-11-07'],
+            },
+            {
+                'batch': 'RKY1999',
+                'production_dates_after_violation': ['2026-11-06'],
+            },
+        ]
+
+    def test_violation_contains_its_unproduced_batches(
+        self, service, monkeypatch
+    ):
+        bp = make_breakpoint(batch_plan='RAM2467')
+        rows = [
+            make_plan_row(
+                plan_day_id='PLD_PLANNED_1',
+                batch='RAM2467',
+                plan_date=date(2026, 11, 9),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_PLANNED_2',
+                batch='RAM2467',
+                plan_date=date(2026, 11, 10),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_VIOLATING_1',
+                batch='RAM2472',
+                plan_date=date(2026, 11, 6),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_VIOLATING_2',
+                batch='RAM2472',
+                plan_date=date(2026, 11, 9),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_UNPRODUCED_1',
+                batch='RAM2466',
+                plan_date=date(2026, 11, 9),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_UNPRODUCED_2',
+                batch='RAM2466',
+                plan_date=date(2026, 11, 10),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_SAME_DAY',
+                batch='RAM2465',
+                plan_date=date(2026, 11, 6),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_OTHER_PREFIX',
+                batch='RBA2466',
+                plan_date=date(2026, 11, 10),
+            ),
+            make_plan_row(
+                plan_day_id='PLD_OTHER_SHEET',
+                batch='RAM2464',
+                workshop_code='as',
+                plan_date=date(2026, 11, 10),
+            ),
+        ]
+        monkeypatch.setattr(service, 'get_breakpoints', lambda: [bp])
+        monkeypatch.setattr(
+            service,
+            'monitoring_workshops',
+            lambda _bp_id: {'weld'},
+        )
+
+        result = service.sequence_violations(rows)
+
+        assert len(result) == 1
+        assert result[0]['sheet'] == 'weld_out_a'
+        assert result[0]['planned_batch'] == 'RAM2467'
+        assert len(result[0]['violations']) == 1
+        violation = result[0]['violations'][0]
+        assert violation['batch'] == 'RAM2472'
+        assert violation['unproduced_batches'] == [{
+            'batch': 'RAM2466',
+            'production_dates_after_violation': [
+                '2026-11-09',
+                '2026-11-10',
+            ],
+        }]
+
 
 class TestResponsesAndExport:
     """Tests for monthly/yearly responses and multi-sheet workbook output."""
@@ -476,6 +587,13 @@ class TestResponsesAndExport:
             'planned_batch': 'RKY2001',
             'violations': [{
                 'batch': 'RKY2011',
+                'unproduced_batches': [{
+                    'batch': 'RKY1999',
+                    'production_dates_after_violation': [
+                        '2026-11-03',
+                        '2026-11-04',
+                    ],
+                }],
                 'date_pairs': [
                     {
                         'planned_production_date': '2026-11-03',
@@ -493,6 +611,12 @@ class TestResponsesAndExport:
 
         assert len(rows) == 2
         assert rows[1]['Planned Production Date'] == '2026-11-04'
+        assert rows[0]['Unproduced batches'] == (
+            'RKY1999: 2026-11-03, 2026-11-04'
+        )
+        assert rows[1]['Unproduced batches'] == (
+            'RKY1999: 2026-11-03, 2026-11-04'
+        )
 
     def test_export_creates_five_sheets(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
@@ -511,6 +635,9 @@ class TestResponsesAndExport:
         ]
         assert workbook['bp_monitoring']['A2'].value == 2026
         assert result['filename'].endswith('.xlsx')
+        assert workbook['bp_sequence_violation']['H1'].value == (
+            'Unproduced batches'
+        )
         workbook.close()
 
     def test_monthly_response(self, service, monkeypatch):
