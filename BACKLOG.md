@@ -57,6 +57,13 @@ uploads must fail closed until a working scanner is available.
 
 ### Bugs & inconsistencies
 
+- [ ] **Normalize breakpoint numbers in modification API lookups**
+(`endpoints/modify/bp_modify_api.py`, 2026-12-24) —
+`get_breakpoint()` uses an exact case-sensitive match. ETL stores numbers
+in lowercase, while users naturally request canonical uppercase numbers
+such as BP26000001 and receive HTTP 404. Normalize the route value before
+lookup and add upper/lowercase regression tests.
+
 - [ ] **`validate_changes` is a dead staticmethod** (`endpoints/mft_modify_api.py`,
   `endpoints/bp_modify_api.py`, 2026-12-09) — declared as plain `@staticmethod`,
   never registered via `@validates` on the marshmallow schema, so unknown
@@ -249,6 +256,14 @@ uploads must fail closed until a working scanner is available.
 ---
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
+
+_2026-12-24_
+- ✅ **Verify part-to-workshop links in MFT and BP ETL pipelines**
+  (`dags/mft/mft_loader.py`, `dags/bp/bp_loader.py`, 2026-12-24) —
+  Repeated MFT and BP uploads completed successfully. Verified all eight
+  old/new PartToBreakpoint part references: every part has a part_to_line
+  association and resolves to a workshop. No active PartData row without
+  a production line remains.
 
 _2026-12-23_
 - ✅ **Flush inactive checklist before inserting active replacement**
