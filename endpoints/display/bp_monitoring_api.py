@@ -9,6 +9,8 @@ of their planned batch and include their business status.
 
 Warnings cover missing planned batches, invalid planned/actual batches,
 workshops that cannot be mapped to monitoring, and batch-sequence violations.
+Each violation lists lower-sequence batches produced after its first
+violating production date.
 
 Endpoints (prefix /api/bp/monitoring):
     GET  /plans       Return monthly or yearly breakpoint monitoring
@@ -17,11 +19,11 @@ Endpoints (prefix /api/bp/monitoring):
     GET  /health      Service and database health
     GET  /            API documentation
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-23
-Last Modified: 2026-12-23
+Last Modified: 2026-12-24
 License: MIT
 Status: Development
 """
@@ -82,7 +84,7 @@ from endpoints.base_modify_api import (
 logger = get_logger(__name__)
 
 API_NAME = 'Breakpoint Monitoring API'
-API_VERSION = '1.0.0'
+API_VERSION = '1.1.0'
 FLASK_HOST = os.getenv('FLASK_HOST', '0.0.0.0')
 FLASK_PORT = int(os.getenv('BP_MONITORING_API_PORT', '5014'))
 FLASK_DEBUG = os.getenv('FLASK_DEBUG', 'false').lower() == 'true'
@@ -534,6 +536,43 @@ class BreakpointMonitoringService:
             'date_pairs': date_pairs,
         }
 
+    @staticmethod
+    def _unproduced_batches(
+        batches: Dict[str, set],
+        planned_prefix: str,
+        planned_sequence: int,
+        violation_date: date,
+    ) -> List[Dict[str, Any]]:
+        """Find lower-sequence batches produced after the violation date."""
+        unproduced = []
+        for batch_code, production_dates in batches.items():
+            parsed_batch = parse_batch(batch_code)
+            if not parsed_batch:
+                continue
+
+            prefix, sequence = parsed_batch
+            if (
+                prefix != planned_prefix
+                or sequence >= planned_sequence
+            ):
+                continue
+
+            dates_after_violation = sorted(
+                production_date
+                for production_date in production_dates
+                if production_date > violation_date
+            )
+            if dates_after_violation:
+                unproduced.append({
+                    'batch': batch_code,
+                    'production_dates_after_violation': [
+                        value.isoformat()
+                        for value in dates_after_violation
+                    ],
+                })
+
+        return sorted(unproduced, key=lambda item: item['batch'])
+
     @classmethod
     def _sheet_sequence_violations(
         cls,
@@ -557,6 +596,14 @@ class BreakpointMonitoringService:
                 planned_dates=planned_dates,
             )
             if candidate_violation:
+                candidate_violation['unproduced_batches'] = (
+                    cls._unproduced_batches(
+                        batches=batches,
+                        planned_prefix=planned_prefix,
+                        planned_sequence=planned_sequence,
+                        violation_date=min(candidate_date_set),
+                    )
+                )
                 violations.append(candidate_violation)
 
         return planned_dates, sorted(
@@ -748,6 +795,15 @@ def flatten_without_workshop(
     } for item in warnings]
 
 
+def format_unproduced_batches(batches: List[Dict[str, Any]]) -> str:
+    """Format unproduced batches and their later dates for one Excel cell."""
+    return '\n'.join(
+        f"{item['batch']}: "
+        f"{', '.join(item['production_dates_after_violation'])}"
+        for item in batches
+    )
+
+
 def flatten_sequence_violations(
     warnings: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -768,6 +824,9 @@ def flatten_sequence_violations(
                     'Violating Production Date': (
                         pair['violating_production_date']
                     ),
+                    'Unproduced batches': format_unproduced_batches(
+                        violation.get('unproduced_batches', [])
+                    ),
                 })
     return rows
 
@@ -787,15 +846,29 @@ def write_excel_sheet(
         'bg_color': '#D9EAF7',
         'border': 1,
     })
+    wrap_format = workbook.add_format({
+        'text_wrap': True,
+        'valign': 'top',
+    })
     for column, header in enumerate(headers):
         worksheet.write(0, column, header, header_format)
     for row_number, row in enumerate(rows, start=1):
         for column, header in enumerate(headers):
-            worksheet.write(row_number, column, row.get(header))
+            cell_format = (
+                wrap_format if header == 'Unproduced batches' else None
+            )
+            worksheet.write(
+                row_number,
+                column,
+                row.get(header),
+                cell_format,
+            )
     worksheet.freeze_panes(1, 0)
     worksheet.autofilter(0, 0, max(len(rows), 1), len(headers) - 1)
     for column, header in enumerate(headers):
         width = min(max(len(str(header)) + 2, 12), 45)
+        if header == 'Unproduced batches':
+            width = 55
         worksheet.set_column(column, column, width)
 
 
@@ -845,7 +918,7 @@ def export_monitoring(payload: Dict[str, Any]) -> Dict[str, str]:
             [
                 'Sheet', 'Breakpoint', 'Status', 'Planned Batch',
                 'Planned Production Date', 'Violating Batch',
-                'Violating Production Date',
+                'Violating Production Date', 'Unproduced batches',
             ],
         )
         write_excel_sheet(
