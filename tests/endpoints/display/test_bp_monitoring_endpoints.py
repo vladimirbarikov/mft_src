@@ -4,7 +4,7 @@ Flask endpoint tests for Breakpoint Monitoring API.
 Tests real routing and JWT authentication while replacing database queries and
 XLSX generation with mocks. No PostgreSQL or Docker service is required.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, pytest 9.0+
 Maintainer: PLD Engineering Center
 Created: 2026-12-24
@@ -112,7 +112,7 @@ class TestPublicEndpoints:
         body = response.get_json()
         assert body['status'] == 'healthy'
         assert body['service'] == 'Breakpoint Monitoring API'
-        assert body['version'] == '1.0.0'
+        assert body['version'] == '1.1.0'
         assert body['database'] == 'healthy'
         assert body['dag_used'] is False
 
