@@ -44,9 +44,14 @@ KEY VIEWS:
         - Used for monthly and current-version yearly plan displays
 
     9. v_breakpoint_checklist_display:
-    - One row per breakpoint checklist version
-    - Breakpoint business data, version metadata and checklist answers
-    - Used by the read-only checklist display API and version history
+        - One row per breakpoint checklist version
+        - Breakpoint business data, version metadata and checklist answers
+        - Used by the read-only checklist display API and version history
+
+    10. v_breakpoint_monitoring:
+        - Current out-flow plan for six monitoring sheets
+        - Breakpoint numbers and statuses matched by batch_plan and workshop
+        - One row per plan_day_id, including production days without breakpoints
 
 PRIMARY KEY STRATEGY:
     PostgreSQL views do not have primary keys by definition. SQLAlchemy ORM
@@ -91,11 +96,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-Version: 1.5.0
+Version: 1.6.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-22
+Last Modified: 2026-12-23
 License: MIT
 Status: Production
 """
@@ -109,6 +114,7 @@ from sqlalchemy import (
     Date, DateTime, Text, text
 )
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.dialects.postgresql import JSONB
 
 # Local imports
 from config import get_logger
@@ -717,6 +723,119 @@ ORDER BY b.breakpoint_number, c.version_number DESC;
 """
 
 
+# View 10: Breakpoint Monitoring
+# One row per current production-plan day. Breakpoints are matched by
+# batch_plan and by the monitoring workshop derived from existing part/line
+# relationships. The JSONB array preserves every applicable BP and its status.
+VIEW_BREAKPOINT_MONITORING_SQL = """
+CREATE OR REPLACE VIEW v_breakpoint_monitoring AS
+WITH breakpoint_workshop_codes AS (
+    -- Workshop explicitly assigned to the breakpoint transition.
+    SELECT
+        ptb.breakpoint_id,
+        w.workshop_code
+    FROM part_to_breakpoint ptb
+    JOIN line_data l ON l.line_id = ptb.line_id
+    JOIN workshop_data w ON w.workshop_id = l.workshop_id
+    WHERE ptb.line_id IS NOT NULL
+
+    UNION
+
+    -- Workshops of the new part version.
+    SELECT
+        ptb.breakpoint_id,
+        w.workshop_code
+    FROM part_to_breakpoint ptb
+    JOIN part_to_line ptl ON ptl.part_id = ptb.new_part_id
+    JOIN line_data l ON l.line_id = ptl.line_id
+    JOIN workshop_data w ON w.workshop_id = l.workshop_id
+    WHERE ptb.new_part_id IS NOT NULL
+
+    UNION
+
+    -- Workshops of the old part version. Required for DELETE and for
+    -- transitions whose new version has no line assignment yet.
+    SELECT
+        ptb.breakpoint_id,
+        w.workshop_code
+    FROM part_to_breakpoint ptb
+    JOIN part_to_line ptl ON ptl.part_id = ptb.old_part_id
+    JOIN line_data l ON l.line_id = ptl.line_id
+    JOIN workshop_data w ON w.workshop_id = l.workshop_id
+    WHERE ptb.old_part_id IS NOT NULL
+),
+breakpoint_monitoring_workshops AS (
+    SELECT DISTINCT
+        breakpoint_id,
+        CASE
+            WHEN workshop_code IN ('as', 'comp', 'en', 'nb', 'tr', 'ch')
+                THEN 'as'
+            WHEN workshop_code IN ('weld', 'stamp')
+                THEN 'weld'
+            WHEN workshop_code = 'paint'
+                THEN 'paint'
+        END AS monitoring_workshop_code
+    FROM breakpoint_workshop_codes
+),
+breakpoint_cells AS (
+    SELECT
+        p.plan_day_id,
+        JSONB_AGG(
+            JSONB_BUILD_OBJECT(
+                'number', b.breakpoint_number,
+                'status', b.breakpoint_status
+            )
+            ORDER BY b.breakpoint_number
+        ) AS breakpoints
+    FROM production_plan_day_data p
+    JOIN production_plan_data plan ON plan.plan_id = p.plan_id
+    JOIN workshop_data w ON w.workshop_id = plan.workshop_id
+    JOIN breakpoint_monitoring_workshops bw
+        ON bw.monitoring_workshop_code = w.workshop_code::text
+    JOIN breakpoint_data b
+        ON b.breakpoint_id = bw.breakpoint_id
+       AND UPPER(BTRIM(b.batch_plan)) = UPPER(BTRIM(plan.batch))
+    WHERE plan.is_current = TRUE
+      AND w.workshop_code IN ('weld', 'paint', 'as')
+      AND plan.flow_direction = 'out'
+      AND plan.line_group IN ('A', 'B')
+      AND p.planned_quantity > 0
+      AND b.batch_plan IS NOT NULL
+      AND BTRIM(b.batch_plan) <> ''
+      AND LOWER(BTRIM(b.batch_plan)) <> 'no data'
+    GROUP BY p.plan_day_id
+)
+SELECT
+    plan.plan_day_id,
+    plan.plan_id,
+    plan.plan_group_id,
+    plan.version_number,
+    plan.is_current,
+    plan.batch,
+    plan.batch_date,
+    plan.workshop_code,
+    plan.flow_direction,
+    plan.line_group,
+    plan.bom_product_code,
+    plan.model_code,
+    plan.configuration,
+    plan.engine_code,
+    plan.transmission,
+    plan.quantity,
+    plan.comments,
+    plan.plan_date,
+    plan.planned_quantity,
+    COALESCE(bc.breakpoints, '[]'::JSONB) AS breakpoints
+FROM v_production_plan_display plan
+LEFT JOIN breakpoint_cells bc ON bc.plan_day_id = plan.plan_day_id
+WHERE plan.is_current = TRUE
+  AND plan.workshop_code IN ('weld', 'paint', 'as')
+  AND plan.flow_direction = 'out'
+  AND plan.line_group IN ('A', 'B')
+ORDER BY plan.plan_id, plan.plan_date;
+"""
+
+
 # ============================================================================
 # SQLALCHEMY ORM MAPPINGS FOR VIEWS
 # ============================================================================
@@ -1022,6 +1141,39 @@ class ProductionPlanDisplayView(ViewBase):
     planned_quantity = Column(Integer)
 
 
+class BreakpointMonitoringView(ViewBase):
+    """
+    Read-only current production plan with breakpoint numbers and statuses.
+
+    One row represents one production-plan day. The breakpoints column is a
+    JSONB list of objects with ``number`` and ``status`` keys. Production days
+    without breakpoints remain present with an empty list.
+    """
+    __tablename__ = 'v_breakpoint_monitoring'
+    __table_args__ = {'info': {'is_view': True}}
+
+    plan_day_id = Column(String(40), primary_key=True)
+    plan_id = Column(String(40))
+    plan_group_id = Column(String(40))
+    version_number = Column(Integer)
+    is_current = Column(Boolean)
+    batch = Column(String(20))
+    batch_date = Column(Date)
+    workshop_code = Column(String(20))
+    flow_direction = Column(String(3))
+    line_group = Column(String(1))
+    bom_product_code = Column(String(20))
+    model_code = Column(String(20))
+    configuration = Column(String(20))
+    engine_code = Column(String(20))
+    transmission = Column(String(20))
+    quantity = Column(Integer)
+    comments = Column(Text)
+    plan_date = Column(Date)
+    planned_quantity = Column(Integer)
+    breakpoints = Column(JSONB)
+
+
 class BreakpointChecklistDisplayView(ViewBase):
     """
     ORM mapping for v_breakpoint_checklist_display.
@@ -1167,6 +1319,7 @@ VIEW_DEFINITIONS = {
     'v_breakpoint_changes_summary': VIEW_BREAKPOINT_CHANGES_SUMMARY_SQL,
     'v_production_plan_display': VIEW_PRODUCTION_PLAN_DISPLAY_SQL,
     'v_breakpoint_checklist_display': VIEW_BREAKPOINT_CHECKLIST_DISPLAY_SQL,
+    'v_breakpoint_monitoring': VIEW_BREAKPOINT_MONITORING_SQL,
 }
 
 # Views that require materialization (for future use)
@@ -1475,6 +1628,7 @@ __all__ = [
     'BreakpointChangesSummaryView',
     'ProductionPlanDisplayView',
     'BreakpointChecklistDisplayView',
+    'BreakpointMonitoringView',
 
     # Functions
     'create_views',
