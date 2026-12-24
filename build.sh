@@ -49,7 +49,7 @@
 #                  bp-interaction-api, bp-modify-api, bp-check-list-upload-api,
 #                  bp-check-list-display-api, bp-check-list-modify-api,
 #                  production-plan-upload-api, production-plan-modify-api,
-#                  production-plan-display-api)
+#                  production-plan-display-api, bp-monitoring-api)
 #
 # SERVICE URLS:
 #   - Airflow API:                 http://localhost:8080
@@ -67,6 +67,7 @@
 #   - Production Plan Upload API:  http://localhost:5008
 #   - Production Plan Modify API:  http://localhost:5009
 #   - Production Plan Display API: http://localhost:5010
+#   - BP Monitoring API:           http://localhost:5014
 #   - Grafana:                     http://localhost:3000
 #   - Prometheus:                  http://localhost:9090
 #   - Loki:                        http://localhost:3100
@@ -81,68 +82,74 @@
 #   ./build.sh --test-display               # Test display-api
 #
 # VERSION:
-#   3.9.0 - Added checklist display and modify APIs to GROUP 10:
-#         - Read-only active/historical checklist display on port 5012
-#           (endpoints/display/bp_check_list_display_api.py)
-#         - Versioned checklist modification and completion on port 5013
-#           (endpoints/modify/bp_check_list_modify_api.py)
-#         - Both services depend on db_initializer and db only
-#         - Require BP_CHECK_LIST_DISPLAY_API_PORT and
-#           BP_CHECK_LIST_MODIFY_API_PORT in .env
-#   3.8.0 - Added bp-check-list-upload-api service to GROUP 10:
-#         - Breakpoint checklist search and transactional persistence on port 5011
-#           (endpoints/upload/bp_check_list_upload_api.py)
-#         - Depends on db_initializer and db; no Airflow or ClamAV dependency
-#         - Requires BP_CHECK_LIST_UPLOAD_API_PORT in .env (default 5011)
-#   3.7.0 - Added production-plan-display-api service to GROUP 10:
-#         - Read-only monthly production plan display on port 5010
-#           (endpoints/display/production_plan_display_api.py)
-#         - Depends on db_initializer and db; no Airflow or ClamAV dependency
-#         - Requires PRODUCTION_PLAN_DISPLAY_API_PORT in .env (default 5010)
-#   3.6.0 - Added production-plan-modify-api service to GROUP 10:
-#         - Versioned production plan modification on port 5009
-#           (endpoints/modify/production_plan_modify_api.py)
-#         - Depends on db_initializer and db; no Airflow or ClamAV dependency
-#         - Requires PRODUCTION_PLAN_MODIFY_API_PORT in .env (default 5009)
-#   3.5.0 - Added production-plan-upload-api service to GROUP 10:
-#         - Synchronous monthly production plan Excel upload on port 5008
-#           (endpoints/upload/production_plan_upload_api.py)
-#         - Depends on clamav, db_initializer and db; no airflow-apiserver
-#           dependency (direct database writes, no DAG triggers)
-#         - Requires PRODUCTION_PLAN_UPLOAD_API_PORT in .env (default 5008)
-#         - Removed obsolete mft-display-api Excel upload confirmation;
-#           the API can serve previously loaded database data
-#   3.4.0 - Added bp-interaction-api service to GROUP 10:
-#         - Interactive BP creation API on port 5006
-#           (endpoints/interaction/bp_interaction_api.py)
-#         - Depends on clamav (packing list upload scanning),
-#           db_initializer and db; no airflow-apiserver dependency
-#           (modify family, no DAG triggers)
-#         - Requires BP_INTERACTION_API_PORT in .env (default 5006)
-#   3.3.0 - Added bp-modify-api to GROUP 10 API services:
-#         - the service was added to docker-compose.yml on 2026-12-07
-#           but was missing from the staged startup, so clean builds
-#           skipped it and it had to be started manually
-#   3.2.0 - Dependency-order fixes + memory limits awareness:
-#         - grafana moved from GROUP 5 to GROUP 9: it depends on
-#           prometheus (service_healthy), which must be waited first
-#         - Added health waits: postgres-exporter-mft (prometheus depends
-#           on it), prometheus (grafana depends on it), airflow-worker
-#           (flower depends on it)
-#         - Service discovery now uses '--profile debug' so airflow-cli
-#           (debug profile) is no longer silently skipped in GROUP 9
-#         - docker-compose.yml now caps airflow-scheduler, airflow-worker
-#           and airflow-dag-processor memory (deploy.resources.limits),
-#           protecting WSL from OOM
-#   3.1.0 - Updated for new docker-compose.yml:
-#         - Added mft-db-initializer:1.0.0 build (Dockerfile.initializer)
-#         - Added db_initializer creation group (required by airflow-init and APIs)
-#         - Added API services: bp-display-api, part-history-api,
-#           mft-modify-api, bp-upload-api
-#         - Group order now matches depends_on conditions in compose
-#         - Added health/completion waits after critical groups
-#           (infra, clamav, db_initializer, airflow-init)
-#         - Local images built via 'docker compose build'
+#   3.10.0 - Added bp-monitoring-api service to GROUP 10:
+#          - Read-only monthly/yearly breakpoint monitoring on port 5014
+#            (endpoints/display/bp_monitoring_api.py)
+#          - Includes six out-flow sheets, diagnostics and multi-sheet XLSX export
+#          - Depends on db_initializer and db; no Airflow or ClamAV dependency
+#          - Requires BP_MONITORING_API_PORT in .env (default 5014)
+#   3.9.0  - Added checklist display and modify APIs to GROUP 10:
+#          - Read-only active/historical checklist display on port 5012
+#            (endpoints/display/bp_check_list_display_api.py)
+#          - Versioned checklist modification and completion on port 5013
+#            (endpoints/modify/bp_check_list_modify_api.py)
+#          - Both services depend on db_initializer and db only
+#          - Require BP_CHECK_LIST_DISPLAY_API_PORT and
+#            BP_CHECK_LIST_MODIFY_API_PORT in .env
+#   3.8.0  - Added bp-check-list-upload-api service to GROUP 10:
+#          - Breakpoint checklist search and transactional persistence on port 5011
+#            (endpoints/upload/bp_check_list_upload_api.py)
+#          - Depends on db_initializer and db; no Airflow or ClamAV dependency
+#          - Requires BP_CHECK_LIST_UPLOAD_API_PORT in .env (default 5011)
+#   3.7.0  - Added production-plan-display-api service to GROUP 10:
+#          - Read-only monthly production plan display on port 5010
+#            (endpoints/display/production_plan_display_api.py)
+#          - Depends on db_initializer and db; no Airflow or ClamAV dependency
+#          - Requires PRODUCTION_PLAN_DISPLAY_API_PORT in .env (default 5010)
+#   3.6.0  - Added production-plan-modify-api service to GROUP 10:
+#          - Versioned production plan modification on port 5009
+#            (endpoints/modify/production_plan_modify_api.py)
+#          - Depends on db_initializer and db; no Airflow or ClamAV dependency
+#          - Requires PRODUCTION_PLAN_MODIFY_API_PORT in .env (default 5009)
+#   3.5.0  - Added production-plan-upload-api service to GROUP 10:
+#          - Synchronous monthly production plan Excel upload on port 5008
+#            (endpoints/upload/production_plan_upload_api.py)
+#          - Depends on clamav, db_initializer and db; no airflow-apiserver
+#            dependency (direct database writes, no DAG triggers)
+#          - Requires PRODUCTION_PLAN_UPLOAD_API_PORT in .env (default 5008)
+#          - Removed obsolete mft-display-api Excel upload confirmation;
+#            the API can serve previously loaded database data
+#   3.4.0  - Added bp-interaction-api service to GROUP 10:
+#          - Interactive BP creation API on port 5006
+#            (endpoints/interaction/bp_interaction_api.py)
+#          - Depends on clamav (packing list upload scanning),
+#            db_initializer and db; no airflow-apiserver dependency
+#            (modify family, no DAG triggers)
+#          - Requires BP_INTERACTION_API_PORT in .env (default 5006)
+#   3.3.0  - Added bp-modify-api to GROUP 10 API services:
+#          - the service was added to docker-compose.yml on 2026-12-07
+#            but was missing from the staged startup, so clean builds
+#            skipped it and it had to be started manually
+#   3.2.0  - Dependency-order fixes + memory limits awareness:
+#          - grafana moved from GROUP 5 to GROUP 9: it depends on
+#            prometheus (service_healthy), which must be waited first
+#          - Added health waits: postgres-exporter-mft (prometheus depends
+#            on it), prometheus (grafana depends on it), airflow-worker
+#            (flower depends on it)
+#          - Service discovery now uses '--profile debug' so airflow-cli
+#            (debug profile) is no longer silently skipped in GROUP 9
+#          - docker-compose.yml now caps airflow-scheduler, airflow-worker
+#            and airflow-dag-processor memory (deploy.resources.limits),
+#            protecting WSL from OOM
+#   3.1.0  - Updated for new docker-compose.yml:
+#          - Added mft-db-initializer:1.0.0 build (Dockerfile.initializer)
+#          - Added db_initializer creation group (required by airflow-init and APIs)
+#          - Added API services: bp-display-api, part-history-api,
+#            mft-modify-api, bp-upload-api
+#          - Group order now matches depends_on conditions in compose
+#          - Added health/completion waits after critical groups
+#            (infra, clamav, db_initializer, airflow-init)
+#          - Local images built via 'docker compose build'
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -162,7 +169,7 @@ API_IMAGE="mft-api:3.12.3-slim"
 DB_INIT_IMAGE="mft-db-initializer:1.0.0"
 
 echo -e "${YELLOW}========================================${NC}"
-echo -e "${YELLOW}   MFT Project Build Script v3.9.0${NC}"
+echo -e "${YELLOW}   MFT Project Build Script v3.10.0${NC}"
 echo -e "${YELLOW}   Airflow 3.0.6${NC}"
 echo -e "${YELLOW}========================================${NC}"
 
@@ -826,6 +833,7 @@ show_next_steps() {
     echo -e "  Production Plan Upload API:  ${GREEN}http://localhost:5008${NC}"
     echo -e "  Production Plan Modify API:  ${GREEN}http://localhost:5009${NC}"
     echo -e "  Production Plan Display API: ${GREEN}http://localhost:5010${NC}"
+    echo -e "  BP Monitoring API:           ${GREEN}http://localhost:5014${NC}"
     echo -e "  Grafana:                     ${GREEN}http://localhost:3000${NC} (admin/grafana)"
     echo -e "  Prometheus:                  ${GREEN}http://localhost:9090${NC}"
     echo -e "  Loki:                        ${GREEN}http://localhost:3100${NC}"
@@ -851,6 +859,7 @@ show_next_steps() {
     echo -e "  Test production-plan-upload-api:     ${GREEN}curl http://localhost:5008/api/production-plan/upload/health${NC}"
     echo -e "  Test production-plan-modify-api:     ${GREEN}curl http://localhost:5009/api/production-plan/modify/health${NC}"
     echo -e "  Test production-plan-display-api:    ${GREEN}curl http://localhost:5010/api/production-plan/display/health${NC}"
+    echo -e "  Test bp-monitoring-api:              ${GREEN}curl http://localhost:5014/api/bp/monitoring/health${NC}"
     echo -e "  Test Loki:                           ${GREEN}curl http://localhost:3100/ready${NC}"
     echo -e "  Test Alloy:                          ${GREEN}curl http://localhost:12345/ready${NC}"
     echo -e "  Enter airflow apiserver:             ${GREEN}docker exec -it airflow_apiserver bash${NC}"
