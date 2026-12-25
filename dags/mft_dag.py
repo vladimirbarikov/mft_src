@@ -23,7 +23,7 @@ Data Entities Processed:
       Transmissions, Colors, Workshops, Lines
     - Junction Tables: Many-to-many relationships between entities
       (part_to_box, box_to_pallet, part_to_model, part_to_line,
-      part_to_color, configuration_to_transmission)
+      part_to_model_line, part_to_color, configuration_to_transmission)
     - Dimensional Data: Box and pallet dimensions with composite keys
 
 Key Features:
@@ -78,11 +78,11 @@ Integration with Upload API:
     - file_size: Size in bytes
     - sheets: List of sheets in file
 
-Version: 2.3.1
+Version: 2.3.2
 Compatibility: Python 3.14.4+, Apache Airflow 3.0.6+
 Maintainer: PLD Engineering Center
 Created: 2025-01-19
-Last Modified: 2026-12-03
+Last Modified: 2026-12-25
 Status: Production Ready
 License: MIT
 """
@@ -2167,6 +2167,7 @@ def mft_etl_pipeline():
                 "- BoxToPallet: %d\n"
                 "- PartToModel: %d\n"
                 "- PartToLine: %d\n"
+                "- PartToModelLine: %d\n"
                 "- PartToColor: %d\n"
                 "- ConfigurationToTransmission: %d\n"
                 "Total: %d records",
@@ -2174,6 +2175,7 @@ def mft_etl_pipeline():
                 results.get('box_to_pallet', 0),
                 results.get('part_to_model', 0),
                 results.get('part_to_line', 0),
+                results.get('part_to_model_line', 0),
                 results.get('part_to_color', 0),
                 results.get('configuration_to_transmission', 0),
                 junction_total
