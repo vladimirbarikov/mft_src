@@ -53,6 +53,12 @@ KEY VIEWS:
         - Breakpoint numbers and statuses matched by batch_plan and workshop
         - One row per plan_day_id, including production days without breakpoints
 
+    11. v_bp_notification_display:
+        - One row per notification part snapshot
+        - Version metadata, business snapshot and old/new part data
+        - Document presence flags without binary content
+        - Used by the read-only notification display API
+
 PRIMARY KEY STRATEGY:
     PostgreSQL views do not have primary keys by definition. SQLAlchemy ORM
     requires each mapped class to declare a primary key column.
@@ -96,11 +102,11 @@ USAGE:
         ActivePartsFullView.part_number == 'ABC-123'
     ).first()
 
-Version: 1.6.0
+Version: 1.7.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-23
+Last Modified: 2026-12-25
 License: MIT
 Status: Production
 """
@@ -197,7 +203,7 @@ SELECT
     m.model_name,
     ptm.is_active,
     COALESCE(bd_deactivation.breakpoint_date_fact, bd_deactivation.breakpoint_date_plan) AS deactivated_at,
-    ptm.part_per_vehicle,
+    ptml.part_per_vehicle,
     ptm.deactivated_by_breakpoint_id AS model_deactivated_by_breakpoint_id,
     c.configuration_id,
     c.configuration,
@@ -232,6 +238,11 @@ LEFT JOIN workshop_data w ON l.workshop_id = w.workshop_id
 LEFT JOIN part_to_model ptm ON p.part_id = ptm.part_id
 LEFT JOIN model_data m ON ptm.model_id = m.model_id
 LEFT JOIN configuration_data c ON ptm.configuration_id = c.configuration_id
+LEFT JOIN part_to_model_line ptml
+    ON ptml.part_id = ptm.part_id
+    AND ptml.model_id = ptm.model_id
+    AND ptml.configuration_id = ptm.configuration_id
+    AND ptml.line_id = ptl.line_id
 
 -- Deactivation breakpoint (for ptm, if any)
 LEFT JOIN breakpoint_data bd_deactivation
@@ -273,7 +284,20 @@ SELECT
     m.model_name,
     ptm.is_active,
     COALESCE(bd_deactivation.breakpoint_date_fact, bd_deactivation.breakpoint_date_plan) AS deactivated_at,
-    ptm.part_per_vehicle,
+    (
+        SELECT STRING_AGG(
+            l.line_code || ': ' || COALESCE(
+                ptml.part_per_vehicle::text,
+                'no data'
+            ),
+            '; ' ORDER BY l.line_code
+        )
+        FROM part_to_model_line ptml
+        JOIN line_data l ON l.line_id = ptml.line_id
+        WHERE ptml.part_id = ptm.part_id
+          AND ptml.model_id = ptm.model_id
+          AND ptml.configuration_id = ptm.configuration_id
+    ) AS part_per_vehicle,
     c.configuration,
 
     ptb.breakpoint_id,
@@ -836,6 +860,102 @@ ORDER BY plan.plan_id, plan.plan_date;
 """
 
 
+# View 11: Breakpoint notification versions and immutable part snapshots
+VIEW_BP_NOTIFICATION_DISPLAY_SQL = """
+CREATE OR REPLACE VIEW v_bp_notification_display AS
+SELECT
+    ROW_NUMBER() OVER (
+        ORDER BY
+            n.notification_id,
+            np.notification_part_id
+    ) AS row_id,
+
+    -- Breakpoint and notification version
+    n.notification_id,
+    n.breakpoint_id,
+    bd.breakpoint_number,
+    bd.breakpoint_status,
+    n.notification_date,
+    n.version_number,
+    n.is_current,
+    n.superseded_by_notification_id,
+    n.superseded_reason,
+    n.notification_status,
+    n.notification_completed_at,
+    n.notification_completed_by_user_id,
+
+    -- Notification business snapshot
+    n.body_number_plan,
+    n.body_number_feedback,
+    n.batch_plan,
+    n.batch_fact,
+    n.batch_feedback,
+    n.breakpoint_date_plan,
+    n.breakpoint_date_fact,
+    n.breakpoint_date_feedback,
+    n.description_ch,
+    n.description_ru,
+    n.solution_ch,
+    n.solution_ru,
+    n.unproduced_batches_note,
+    n.safety_stock_note,
+
+    -- Document presence flags; BYTEA is intentionally excluded
+    (n.source_file IS NOT NULL) AS has_source_file,
+    (n.approved_file IS NOT NULL) AS has_approved_file,
+    (n.feedback_file IS NOT NULL) AS has_feedback_file,
+
+    -- Part snapshot identifiers
+    np.notification_part_id,
+    np.part_to_breakpoint_id,
+
+    -- Model and configuration snapshot
+    np.model_id,
+    np.configuration_id,
+    np.bom_product_code,
+    np.model_code,
+    np.model_name,
+    np.configuration,
+
+    -- Old part snapshot
+    np.old_part_id,
+    np.old_part_number,
+    np.old_part_name_ch,
+    np.old_part_name_ru,
+    np.old_quantity_per_line,
+    np.old_line_names,
+    np.old_supplier_names,
+    np.old_workshop_codes,
+    np.old_workshop_names,
+
+    -- New part snapshot
+    np.new_part_id,
+    np.new_part_number,
+    np.new_part_name_ch,
+    np.new_part_name_ru,
+    np.new_quantity_per_line,
+    np.new_line_names,
+    np.new_supplier_names,
+    np.new_workshop_codes,
+    np.new_workshop_names,
+
+    -- Change attributes
+    np.interchangeable,
+    np.production_part_disposal,
+    np.stock_3029
+
+FROM notification_data n
+JOIN breakpoint_data bd
+    ON bd.breakpoint_id = n.breakpoint_id
+LEFT JOIN notification_part_data np
+    ON np.notification_id = n.notification_id
+ORDER BY
+    bd.breakpoint_number,
+    n.version_number DESC,
+    np.notification_part_id;
+"""
+
+
 # ============================================================================
 # SQLALCHEMY ORM MAPPINGS FOR VIEWS
 # ============================================================================
@@ -951,7 +1071,7 @@ class PartHistoryView(ViewBase):
     model_name = Column(String(50))
     is_active = Column(Boolean)
     deactivated_at = Column(DateTime)
-    part_per_vehicle = Column(SmallInteger)
+    part_per_vehicle = Column(Text)
     configuration = Column(String(20))
 
     breakpoint_id = Column(String(40))
@@ -1285,6 +1405,94 @@ class BreakpointChecklistDisplayView(ViewBase):
     equipment_change_dl = Column(Text)
 
 
+class BreakpointNotificationDisplayView(ViewBase):
+    """
+    ORM mapping for v_bp_notification_display.
+
+    Provides one row per notification part snapshot. Notification versions
+    without part rows remain present with NULL notification_part_id.
+    Binary document contents are replaced by presence flags.
+    """
+    __tablename__ = 'v_bp_notification_display'
+    __table_args__ = {'info': {'is_view': True}}
+
+    row_id = Column(Integer, primary_key=True)
+
+    # Breakpoint and notification version
+    notification_id = Column(String(40))
+    breakpoint_id = Column(String(40))
+    breakpoint_number = Column(String(10))
+    breakpoint_status = Column(String(20))
+    notification_date = Column(Date)
+    version_number = Column(Integer)
+    is_current = Column(Boolean)
+    superseded_by_notification_id = Column(String(40))
+    superseded_reason = Column(Text)
+    notification_status = Column(String(20))
+    notification_completed_at = Column(DateTime)
+    notification_completed_by_user_id = Column(String(40))
+
+    # Notification business snapshot
+    body_number_plan = Column(String(100))
+    body_number_feedback = Column(String(100))
+    batch_plan = Column(String(10))
+    batch_fact = Column(String(10))
+    batch_feedback = Column(String(100))
+    breakpoint_date_plan = Column(DateTime)
+    breakpoint_date_fact = Column(DateTime)
+    breakpoint_date_feedback = Column(DateTime)
+    description_ch = Column(Text)
+    description_ru = Column(Text)
+    solution_ch = Column(Text)
+    solution_ru = Column(Text)
+    unproduced_batches_note = Column(Text)
+    safety_stock_note = Column(Text)
+
+    # Document presence flags
+    has_source_file = Column(Boolean)
+    has_approved_file = Column(Boolean)
+    has_feedback_file = Column(Boolean)
+
+    # Part snapshot identifiers
+    notification_part_id = Column(String(40))
+    part_to_breakpoint_id = Column(String(40))
+
+    # Model and configuration snapshot
+    model_id = Column(String(40))
+    configuration_id = Column(String(40))
+    bom_product_code = Column(String(20))
+    model_code = Column(String(15))
+    model_name = Column(String(50))
+    configuration = Column(String(50))
+
+    # Old part snapshot
+    old_part_id = Column(String(40))
+    old_part_number = Column(String(50))
+    old_part_name_ch = Column(String(100))
+    old_part_name_ru = Column(String(100))
+    old_quantity_per_line = Column(Text)
+    old_line_names = Column(Text)
+    old_supplier_names = Column(Text)
+    old_workshop_codes = Column(Text)
+    old_workshop_names = Column(Text)
+
+    # New part snapshot
+    new_part_id = Column(String(40))
+    new_part_number = Column(String(50))
+    new_part_name_ch = Column(String(100))
+    new_part_name_ru = Column(String(100))
+    new_quantity_per_line = Column(Text)
+    new_line_names = Column(Text)
+    new_supplier_names = Column(Text)
+    new_workshop_codes = Column(Text)
+    new_workshop_names = Column(Text)
+
+    # Change attributes
+    interchangeable = Column(String(40))
+    production_part_disposal = Column(String(40))
+    stock_3029 = Column(Numeric(12, 3))
+
+
 class BreakpointChangesSummaryView(ViewBase):
     """
     ORM mapping for v_breakpoint_changes_summary view.
@@ -1320,6 +1528,7 @@ VIEW_DEFINITIONS = {
     'v_production_plan_display': VIEW_PRODUCTION_PLAN_DISPLAY_SQL,
     'v_breakpoint_checklist_display': VIEW_BREAKPOINT_CHECKLIST_DISPLAY_SQL,
     'v_breakpoint_monitoring': VIEW_BREAKPOINT_MONITORING_SQL,
+    'v_bp_notification_display': VIEW_BP_NOTIFICATION_DISPLAY_SQL,
 }
 
 # Views that require materialization (for future use)
@@ -1629,6 +1838,7 @@ __all__ = [
     'ProductionPlanDisplayView',
     'BreakpointChecklistDisplayView',
     'BreakpointMonitoringView',
+    'BreakpointNotificationDisplayView',
 
     # Functions
     'create_views',
