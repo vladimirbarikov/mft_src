@@ -64,7 +64,8 @@ Integration Notes:
     - Uses `connector.connect_to_database()` to obtain the engine
     - Called by the `db_initializer` service in docker-compose
     - Can also be invoked manually: `python -m dags.common.initializer`
-    - Safe to run repeatedly (idempotent): existing objects are left intact
+    - Safe to run repeatedly (idempotent): missing tables are created and
+      database views are dropped and recreated with the current definitions
     - `loader.py` and `mft_dag.py` should call `connect_to_database()` from
       `connector.py` directly; they do NOT need `initializer.py`
 
@@ -73,7 +74,7 @@ Initialization Sequence (`initialize_database`):
     2. Ensure the target database exists (create if missing)
     3. Connect via `connector.connect_to_database()`
     4. Create missing tables from `Base.metadata`
-    5. Create/replace database views from `database.views`
+    5. Drop and recreate database views from `database.views`
     6. Run health check (PostgreSQL version + schema completeness)
     7. Collect and log per-table metadata (columns + rows)
 
@@ -121,10 +122,10 @@ Usage Example:
     # $ echo $?    # 0 on success, 1 on failure
 
 Maintainer: PLD Engineering Center
-Version: 1.0.1
+Version: 1.0.2
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-11-04
-Last Modified: 2026-12-11
+Last Modified: 2026-12-25
 License: MIT
 Status: Production
 """
@@ -540,7 +541,7 @@ def initialize_database() -> Optional[Engine]:
         2. Ensure the target database exists (create if missing).
         3. Connect via `connector.connect_to_database()`.
         4. Create missing tables from `Base.metadata`.
-        5. Create/replace database views from `database.views`.
+        5. Drop and recreate database views from `database.views`
         6. Run health check.
         7. Collect and log metadata (per-table columns and row counts).
 
@@ -614,11 +615,11 @@ def initialize_database() -> Optional[Engine]:
                 ))
         logger.info("Audit triggers installed on %d table(s)", len(AUDITED_TABLES))
 
-        # 5. Create views (v_active_parts_full, v_part_history, ...)
-        logger.info("Creating/verifying database views...")
+        # 5. Recreate views so column type and join changes are applied.
+        logger.info("Recreating database views...")
         try:
-            create_views(engine, drop_existing=False)
-            logger.info("Views created successfully")
+            create_views(engine, drop_existing=True)
+            logger.info("Views recreated successfully")
         except Exception as views_error:
             logger.error(
                 "Failed to create views: %s", views_error, exc_info=True
