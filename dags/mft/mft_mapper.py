@@ -171,11 +171,11 @@ Comparison with BP Mapper:
     | Time series support | No                        | Yes (breakpoint tracking) |
     | Complexity          | Low                       | High                      |
 
-Version: 1.1.0
+Version: 1.2.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2025-01-19
-Last Modified: 2026-12-02
+Last Modified: 2026-12-25
 License: MIT
 Status: Production
 """
@@ -827,11 +827,13 @@ class MFTObjectMapper:
         Args:
             record: Dict with required fields:
                     part_number, model_code, configuration
-                    Optional: part_per_vehicle
-        
+                    Optional: part_per_vehicle, line_code
+
         Returns:
-            Dict with part_id, model_id, configuration_id[, part_per_vehicle]
-            or None if mapping fails
+            Dict with part_id, model_id, configuration_id and optional
+            part_per_vehicle. When line_code is present, the result also
+            contains line_id as a transient field for part_to_model_line.
+            Returns None if any supplied reference cannot be resolved.
         """
         try:
             # Check for all required columns
@@ -877,6 +879,18 @@ class MFTObjectMapper:
                 'model_id': model_id,
                 'configuration_id': configuration_id
             }
+
+            # Preserve the source-line association for part_to_model_line.
+            line_code = record.get('line_code')
+            if line_code is not None:
+                line_id = self.get_id('line_code', line_code)
+                if not line_id:
+                    logger.debug(
+                        "No line_id found for line_code: %s",
+                        line_code
+                    )
+                    return None
+                result['line_id'] = line_id
 
             # Add optional fields
             optional_cols = MFT_JUNCTION_OPTIONAL['part_to_model']
