@@ -5,11 +5,11 @@ The Flask layer is covered separately in test_mft_modify_endpoints.py.
 No real PostgreSQL is touched: the FakeSession fixture from conftest.py
 serves canned ActivePartsFullView rows and tracks write operations.
 
-Version: 1.0.0
+Version: 1.1.0
 Compatibility: Python 3.14.4+, Flask 6.0.2+, SQLAlchemy 1.4.54+
 Maintainer: PLD Engineering Center
 Created: 2026-12-09
-Last Modified: 2026-12-09
+Last Modified: 2026-12-25
 License: MIT
 Status: Development
 """
@@ -304,6 +304,7 @@ def test_apply_changes_creates_new_version(mcs, fake_session):
     """
     fake_session.set_rows(ActivePartsFullView, [_active_view_row()])
     fake_session.set_rows(ModelData, [SimpleNamespace(model_id="MDL_1")])
+    fake_session.set_rows(LineData, [SimpleNamespace(line_id="LNE_1")])
     fake_session.set_rows(ConfigurationData, [SimpleNamespace(configuration_id="CFG_1")])
     fake_session.set_execute_scalar(2)  # MAX(version_number)+1 -> 2
 
