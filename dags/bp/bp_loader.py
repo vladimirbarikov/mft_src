@@ -87,6 +87,7 @@ Relationships Created:
     - BoxToPallet: Links box to pallet
     - PartToLine: Links part to production line
     - PartToBreakpoint: Links part versions through technical changes
+    - PartToModelLine: Stores line-specific quantities per vehicle
 
 Transaction Strategy:
     - One transaction per breakpoint
@@ -163,10 +164,10 @@ Logging:
     - ERROR level: Failed breakpoints with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.6.0
+Version: 1.7.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-08-11
-Last Modified: 2026-12-17
+Last Modified: 2026-12-25
 License: MIT
 Status: Development
 """
@@ -208,8 +209,8 @@ from database.database import (
     SupplierData, PartData, BoxData, PalletData,
     ConfigurationData, WorkshopData, LineData, BreakpointData, ColorData,
     # Junction tables
-    PartToBox, BoxToPallet, PartToModel, PartToLine, PartToBreakpoint,
-    PartToColor,
+    PartToBox, BoxToPallet, PartToModel, PartToLine, PartToModelLine,
+    PartToBreakpoint, PartToColor,
 )
 
 # Logger setup
@@ -1341,7 +1342,6 @@ class EntityService:
         part_id: str,
         model_id: str,
         configuration_id: str,
-        part_per_vehicle: Optional[int],
         breakpoint_id: str,
         is_active: bool,
     ) -> bool:
@@ -1356,7 +1356,6 @@ class EntityService:
             part_id: Part ID
             model_id: Model ID
             configuration_id: Configuration ID
-            part_per_vehicle: Quantity per vehicle
             breakpoint_id: Breakpoint ID used for logging
             is_active: Whether the link must be active immediately
 
@@ -1370,8 +1369,6 @@ class EntityService:
                 'configuration_id': configuration_id,
                 'is_active': is_active,
             }
-            if part_per_vehicle is not None:
-                values['part_per_vehicle'] = part_per_vehicle
 
             logger.debug(
                 "Setting PartToModel is_active=%s for part %s, model %s, "
@@ -1603,6 +1600,57 @@ class EntityService:
 
         except SQLAlchemyError as e:
             logger.error("Error creating PartToLine for part %s: %s", part_id, e)
+            return False
+
+    def set_part_model_line_quantity(
+        self,
+        part_id: str,
+        model_id: str,
+        configuration_id: str,
+        line_id: str,
+        part_per_vehicle: Optional[int],
+    ) -> bool:
+        """
+        Create or update the quantity for a part/model/configuration/line.
+
+        The parent PartToModel and PartToLine relations must already exist.
+        Quantity is stored independently of PartToModel.is_active so that
+        quantities staged by approved/published breakpoints become visible
+        through active-parts views when the parent link is activated.
+
+        Args:
+            part_id: Part ID
+            model_id: Model ID
+            configuration_id: Configuration ID
+            line_id: Production line ID
+            part_per_vehicle: Quantity per vehicle, or None if unknown
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            values: Dict[str, Any] = {
+                'part_id': part_id,
+                'model_id': model_id,
+                'configuration_id': configuration_id,
+                'line_id': line_id,
+                'part_per_vehicle': part_per_vehicle,
+            }
+            stmt = pg_insert(PartToModelLine).values(values)
+            stmt = stmt.on_conflict_do_update(
+                constraint='part_to_model_line_pkey',
+                set_={'part_per_vehicle': part_per_vehicle},
+            )
+            self.connection.execute(stmt)
+            return True
+
+        except SQLAlchemyError as e:
+            logger.error(
+                "Error setting line quantity for part %s and line %s: %s",
+                part_id,
+                line_id,
+                e,
+            )
             return False
 
     def ensure_part_to_color(
@@ -1933,7 +1981,6 @@ def _process_add_action(
             part_id,
             model_id,
             configuration_id,
-            part_per_vehicle,
             breakpoint_id,
             is_active=apply_changes,
         ):
@@ -1950,6 +1997,19 @@ def _process_add_action(
             line_id = service.ensure_line(
                 workcenter_no, workcenter_name, workshop_code, workshop_name
             )
+
+        if line_id and not service.set_part_model_line_quantity(
+            part_id,
+            model_id,
+            configuration_id,
+            line_id,
+            part_per_vehicle,
+        ):
+            logger.error(
+                "Failed to set line quantity for part %s",
+                part_id,
+            )
+            return False
 
         # Create record in part_to_breakpoint
         if not service.create_part_to_breakpoint(
@@ -2165,7 +2225,6 @@ def _process_update_action(
             new_part_id,
             model_id,
             configuration_id,
-            part_per_vehicle,
             breakpoint_id,
             is_active=apply_changes,
         ):
@@ -2197,6 +2256,19 @@ def _process_update_action(
             line_id = service.ensure_line(
                 workcenter_no, workcenter_name, workshop_code, workshop_name
             )
+
+        if line_id and not service.set_part_model_line_quantity(
+            new_part_id,
+            model_id,
+            configuration_id,
+            line_id,
+            part_per_vehicle,
+        ):
+            logger.error(
+                "Failed to set line quantity for new part %s",
+                new_part_id,
+            )
+            return False
 
         # Create record in part_to_breakpoint (with payload)
         if not service.create_part_to_breakpoint(
