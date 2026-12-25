@@ -51,7 +51,8 @@ DATABASE ENUM TYPES, MODELS AND TABLES:
     - breakpoint_data                   - Technical changes (breakpoints)
     - breakpoint_checklist_data         - Versioned breakpoint checklist answers
     - breakpoint_checklist_stock_data   - Immutable stock snapshots per checklist version
-    - notification_data                 - Breakpoint notifications and related PDF documents
+    - notification_data                 - Versioned breakpoint switch notifications
+    - notification_part_data            - Immutable part snapshots per notification version
     - batch_data                        - Production batches (from configuration Excel)
     - department_data                   - Company departments
     - user_role_data                    - Application-level roles (mapped to PostgreSQL roles)
@@ -62,7 +63,8 @@ DATABASE ENUM TYPES, MODELS AND TABLES:
 3. JUNCTION TABLES:
     - part_to_box                - Parts ↔ Boxes (with quantity per box)
     - box_to_pallet              - Parts ↔ Boxes ↔ Pallets (with boxes per pallet)
-    - part_to_model              - Parts ↔ Models ↔ Configurations (with quantity per vehicle)
+    - part_to_model              - Parts ↔ Models ↔ Configurations
+    - part_to_model_line         - Line-specific part quantities per vehicle
     - part_to_line               - Parts ↔ Production lines
     - part_to_color              - Parts ↔ Colors (M:N)
     - part_to_supplier           - Parts ↔ Suppliers (M:N, dual sourcing; v2.4.0)
@@ -230,16 +232,23 @@ STORED INFORMATION:
     - All answer fields nullable: NULL means "not answered yet"
     - "confirmed" flags default False (task not done yet)
 
-15. BREAKPOINT NOTIFICATIONS (notification_data):
-    - One-to-one with breakpoint_data (one BP has at most one notification)
-    - notification_date: creation date of the notification document
-    - unproduced_batches_note: manually entered information about batches
-      not produced before the breakpoint
-    - source_file: original notification document in PDF format
-    - approved_file: notification document signed by responsible departments
-    - feedback_file: feedback document in PDF format
-    - PDF files are optional and stored as binary data (BYTEA)
-    - PDF format and file size are validated at the application layer
+15. BREAKPOINT NOTIFICATIONS (notification_data, notification_part_data):
+    - One-to-many with breakpoint_data (one BP owns multiple versions)
+    - Exactly one active version per breakpoint (is_current = TRUE)
+    - version_number is unique within breakpoint_id
+    - notification_status: in_progress | completed
+    - notification_date: creation date of the particular version
+    - batch_plan, descriptions, solutions and stock notes are immutable snapshots
+    - body_number_plan / body_number_feedback: manual body identifiers
+    - notification_part_data stores immutable old/new part rows, line-specific
+      quantities, work centers, suppliers and change attributes
+    - unproduced_batches_note: aggregated unproduced batches from monitoring
+    - safety_stock_note: stock_3029 quantities grouped by old part
+    - source_file: original source Excel document downloaded from G-BOM
+    - approved_file: signed notification document in PDF format
+    - feedback_file: production feedback document in PDF format
+    - Documents are optional and stored as binary data (BYTEA)
+    - File format, size and antivirus checks are performed at application layer
     - created_at / updated_at: technical record timestamps
     - created_by_user_id / updated_by_user_id: record audit users
 
@@ -247,7 +256,7 @@ IMPLEMENTATION FEATURES:
     - UUID format: 32 hexadecimal characters + 4 hyphens = 36 characters total
     - Automatic ID generation with prefixes:
         SUP_, PRT_, BOX_, PLT_, MDL_, CFG_, TRN_, CLR_, WSP_, LNE_, BPT_,
-        NTF_, BCH_, CHK_, CSD_, ENG_, DEP_, ROL_, USR_, PLN_, PLD_
+        NTF_, NPD_, BCH_, CHK_, CSD_, ENG_, DEP_, ROL_, USR_, PLN_, PLD_
     - All ID fields use format: PREFIX_ + UUID = 40 characters total
     - Business rule validation through CheckConstraint:
         * Positive values for dimensions, weights, quantities
@@ -286,7 +295,11 @@ RELATIONSHIP STRUCTURE:
     - Breakpoint (1) ↔ (N) BreakpointChecklist (versions, cascade delete)
     - BreakpointChecklist (1) ↔ (N) BreakpointChecklistStockData
       (stock snapshots, cascade delete)
-    - Breakpoint (1) ↔ (1) Notification (notification documents, cascade delete)
+    - Breakpoint (1) ↔ (N) Notification (versions, cascade delete)
+    - Notification (1) ↔ (N) NotificationPartData
+      (immutable part snapshots, cascade delete)
+    - PartToModel (1) ↔ (N) PartToModelLine
+      (line-specific quantities, cascade delete)
     - Each PartToBreakpoint links new_part and old_part versions for a specific
       model and configuration
     - Configuration (1) ↔ (N) PartToModel (N) ↔ (1) Model
@@ -348,7 +361,10 @@ DATABASE CONSTRAINTS SUMMARY:
         * breakpoint_number on breakpoint_data
         * (breakpoint_id, version_number) on breakpoint_checklist_data
         * one active checklist version per breakpoint via partial unique index
-        * breakpoint_id on notification_data (one-to-one)
+        * (breakpoint_id, version_number) on notification_data
+        * one active notification version per breakpoint via partial unique index
+        * (notification_id, part_to_breakpoint_id) on notification_part_data
+        * (part_id, model_id, configuration_id, line_id) on part_to_model_line
         * batch_code on batch_data
         * (new_part_id, breakpoint_id, model_id, configuration_id) on part_to_breakpoint
         * department_code, department_name on department_data
@@ -360,18 +376,19 @@ DATABASE CONSTRAINTS SUMMARY:
         * production_plan_data.(batch, batch_date) (may repeat within a day)
         * model_data.bom_product_code (one BOM may have several model variants)
 
-Version: 2.6.0
+Version: 2.7.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-01-16
-Last Modified: 2026-12-21
+Last Modified: 2026-12-25
 License: MIT
 Status: Production
 """
 # Third-party imports
 from sqlalchemy import (
     CheckConstraint, Column, Computed, Date, DateTime, Enum as SqlEnum,
-    ForeignKey, func, Index, select, text, UniqueConstraint
+    ForeignKey, ForeignKeyConstraint, func, Index, select, text,
+    UniqueConstraint
 )
 from sqlalchemy.types import (
     Boolean, Integer, LargeBinary, Numeric, String, SmallInteger, Text
@@ -2089,6 +2106,11 @@ class LineData(Base):
         back_populates='line',
         lazy='select'
     )
+    model_quantities = relationship(
+        'PartToModelLine',
+        back_populates='line',
+        lazy='select'
+    )
     breakpoint_changes = relationship(
         'PartToBreakpoint',
         foreign_keys='PartToBreakpoint.line_id',
@@ -2288,11 +2310,10 @@ class BreakpointData(Base):
         back_populates='deactivation_breakpoint',
         lazy='select'
     )
-    notification = relationship(
+    notifications = relationship(
         'NotificationData',
         back_populates='breakpoint',
-        uselist=False,
-        lazy='joined',
+        lazy='select',
         cascade='all, delete-orphan'
     )
     checklists = relationship(
@@ -2315,45 +2336,72 @@ class BreakpointData(Base):
 
 class NotificationData(Base):
     '''
-    Model defines a table for storing breakpoint notification documents.
+    Model defines one version of a breakpoint switch notification.
+
+    Every modification creates a new active version with an immutable
+    business snapshot. Historical inactive versions are read-only at the
+    application layer.
     '''
     __tablename__ = 'notification_data'
     __table_args__ = (
+        UniqueConstraint(
+            'breakpoint_id',
+            'version_number',
+            name='uq_notification_breakpoint_version'
+        ),
         Index('idx_notification_date', 'notification_date'),
         Index('idx_notification_created_at', 'created_at'),
+        Index('idx_notification_status', 'notification_status'),
+        Index('idx_notification_is_current', 'is_current'),
+        Index(
+            'idx_notification_superseded_by',
+            'superseded_by_notification_id'
+        ),
+        Index(
+            'uq_notification_current_per_breakpoint',
+            'breakpoint_id',
+            unique=True,
+            postgresql_where=text('is_current = TRUE')
+        ),
+        CheckConstraint(
+            'version_number >= 1',
+            name='chk_notification_version_number'
+        ),
+        CheckConstraint(
+            "notification_status IN ('in_progress', 'completed')",
+            name='chk_notification_status'
+        ),
         {
             'comment': """
-            PURPOSE: Breakpoint notification metadata and PDF documents
+            PURPOSE: Versioned breakpoint switch notifications
             ---
-            COLUMN DESCRIPTION:
-            - notification_id: Unique system identifier
-              (NTF_ + 36-character UUID)
-            - breakpoint_id: References breakpoint_data; unique one-to-one link
-            - notification_date: Creation date of the notification document
-            - unproduced_batches_note: Manually entered information about
-              batches not produced before the breakpoint
-            - source_file: Original notification document in PDF format
-            - approved_file: Notification document signed by responsible
-              departments in PDF format
-            - feedback_file: Feedback document in PDF format
+            VERSIONING:
+            - One breakpoint owns multiple notification versions
+            - Exactly one version per breakpoint has is_current = TRUE
+            - version_number starts at 1 and is unique within breakpoint_id
+            - superseded_by_notification_id points to the replacing version
+            - notification_status: in_progress | completed
             ---
-            RELATIONSHIPS:
-            - One-to-One with: BreakpointData
-            - Many-to-One with: UserData (created_by / updated_by)
+            IMMUTABLE SNAPSHOT:
+            - batches, breakpoint dates, descriptions and solutions are copied
+              from the breakpoint when the version is assembled
+            - unproduced_batches_note contains the aggregated monitoring result
+            - safety_stock_note contains stock_3029 quantities by old part
+            - Part rows are stored independently in notification_part_data
             ---
-            BUSINESS RULES:
-            - One breakpoint may have at most one notification
-            - notification_date is the document date, while created_at is
-              the technical record creation timestamp
-            - PDF files are optional and stored as binary data (BYTEA)
-            - PDF format and file size are validated at the application layer
-            - Files should be downloaded separately from notification lists
+            MANUAL FIELDS:
+            - body_number_plan belongs to the planned switching block
+            - body_number_feedback belongs to the actual feedback block
+            - Other manual party/date values remain in breakpoint_data
+            ---
+            DOCUMENTS:
+            - source_file: original Excel document downloaded from G-BOM
+            - approved_file: signed notification in PDF format
+            - feedback_file: production feedback document in PDF format
+            - Documents are stored as BYTEA and downloaded separately
             ---
             AUDIT:
-            - created_at: When the record was created
-            - updated_at: When the record was last updated
-            - created_by_user_id: User who created the record
-            - updated_by_user_id: User who last updated the record
+            - created_at, updated_at, created_by_user_id, updated_by_user_id
             """
         },
     )
@@ -2368,36 +2416,153 @@ class NotificationData(Base):
     breakpoint_id = Column(
         String(40),
         ForeignKey('breakpoint_data.breakpoint_id', ondelete='CASCADE'),
-        unique=True,
         nullable=False,
-        comment="One-to-one relationship with BreakpointData"
+        comment="Breakpoint owning this notification version"
     )
     notification_date = Column(
         Date,
         nullable=False,
-        comment="Creation date of the notification document"
+        server_default=func.current_date(),
+        comment="Creation date of this notification version"
+    )
+
+    # Versioning
+    version_number = Column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text('1'),
+        comment="Version number within the breakpoint"
+    )
+    is_current = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text('true'),
+        comment="TRUE for the single active version of the breakpoint"
+    )
+    superseded_by_notification_id = Column(
+        String(40),
+        ForeignKey(
+            'notification_data.notification_id',
+            ondelete='SET NULL'
+        ),
+        nullable=True,
+        comment="Version that replaced this one"
+    )
+    superseded_reason = Column(
+        Text,
+        nullable=True,
+        comment="Why this notification version was replaced"
+    )
+    notification_status = Column(
+        String(20),
+        nullable=False,
+        default='in_progress',
+        server_default=text("'in_progress'"),
+        comment="Notification workflow status: in_progress | completed"
+    )
+    notification_completed_at = Column(
+        DateTime,
+        nullable=True,
+        comment="When this notification version was completed"
+    )
+    notification_completed_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True,
+        comment="User who completed this notification version"
+    )
+
+    # Manual notification fields
+    body_number_plan = Column(
+        String(100),
+        nullable=True,
+        comment="Body number in the planned switching block"
+    )
+    body_number_feedback = Column(
+        String(100),
+        nullable=True,
+        comment="Body number in the actual feedback block"
+    )
+
+    # Immutable breakpoint snapshot
+    batch_plan = Column(
+        String(10),
+        nullable=True,
+        comment="Planned G-BOM batch captured for this version"
+    )
+    batch_fact = Column(
+        String(10),
+        nullable=True,
+        comment="Actual switching batch captured for this version"
+    )
+    batch_feedback = Column(
+        String(100),
+        nullable=True,
+        comment="Production feedback batch captured for this version"
+    )
+    breakpoint_date_plan = Column(
+        DateTime,
+        nullable=True,
+        comment="Planned switching date captured for this version"
+    )
+    breakpoint_date_fact = Column(
+        DateTime,
+        nullable=True,
+        comment="Actual switching date captured for this version"
+    )
+    breakpoint_date_feedback = Column(
+        DateTime,
+        nullable=True,
+        comment="Feedback switching date captured for this version"
+    )
+    description_ch = Column(
+        Text,
+        nullable=True,
+        comment="Chinese problem description captured for this version"
+    )
+    description_ru = Column(
+        Text,
+        nullable=True,
+        comment="Russian problem description captured for this version"
+    )
+    solution_ch = Column(
+        Text,
+        nullable=True,
+        comment="Chinese problem solution captured for this version"
+    )
+    solution_ru = Column(
+        Text,
+        nullable=True,
+        comment="Russian problem solution captured for this version"
     )
     unproduced_batches_note = Column(
         Text,
         nullable=True,
-        comment="Manually entered information about unproduced batches"
+        comment="Aggregated unproduced batches captured for this version"
+    )
+    safety_stock_note = Column(
+        Text,
+        nullable=True,
+        comment="Stock 3029 quantities by old part captured for this version"
     )
 
-    # PDF documents
+    # Source and signed documents
     source_file = Column(
         LargeBinary,
         nullable=True,
-        comment="Original notification document in PDF format"
+        comment="Original source Excel document downloaded from G-BOM"
     )
     approved_file = Column(
         LargeBinary,
         nullable=True,
-        comment="Notification document signed by responsible departments in PDF format"
+        comment="Signed notification document in PDF format"
     )
     feedback_file = Column(
         LargeBinary,
         nullable=True,
-        comment="Feedback document in PDF format"
+        comment="Production feedback document in PDF format"
     )
 
     # Audit fields
@@ -2425,7 +2590,226 @@ class NotificationData(Base):
     # Relationships
     breakpoint = relationship(
         'BreakpointData',
+        back_populates='notifications',
+        lazy='joined'
+    )
+    part_snapshots = relationship(
+        'NotificationPartData',
         back_populates='notification',
+        lazy='selectin',
+        cascade='all, delete-orphan'
+    )
+    superseded_by = relationship(
+        'NotificationData',
+        remote_side=[notification_id],
+        foreign_keys=[superseded_by_notification_id],
+        lazy='joined',
+        back_populates='supersedes'
+    )
+    supersedes = relationship(
+        'NotificationData',
+        foreign_keys=[superseded_by_notification_id],
+        lazy='select',
+        back_populates='superseded_by'
+    )
+    notification_completed_by = relationship(
+        'UserData',
+        foreign_keys=[notification_completed_by_user_id],
+        lazy='select'
+    )
+    created_by = relationship(
+        'UserData',
+        foreign_keys=[created_by_user_id],
+        lazy='select'
+    )
+    updated_by = relationship(
+        'UserData',
+        foreign_keys=[updated_by_user_id],
+        lazy='select'
+    )
+
+
+class NotificationPartData(Base):
+    '''
+    Model defines an immutable part snapshot for one notification version.
+
+    Each row corresponds to one PartToBreakpoint transition. Names and
+    formatted values are duplicated deliberately so later reference-data
+    changes cannot rewrite historical notification versions.
+    '''
+    __tablename__ = 'notification_part_data'
+    __table_args__ = (
+        UniqueConstraint(
+            'notification_id',
+            'part_to_breakpoint_id',
+            name='uq_notification_part_snapshot'
+        ),
+        Index(
+            'idx_notification_part_ptb',
+            'part_to_breakpoint_id'
+        ),
+        Index(
+            'idx_notification_part_old_part',
+            'old_part_id'
+        ),
+        Index(
+            'idx_notification_part_new_part',
+            'new_part_id'
+        ),
+        {
+            'comment': """
+            PURPOSE: Immutable part rows of a notification version
+            ---
+            SNAPSHOT GRANULARITY:
+            - One row per notification version and PartToBreakpoint transition
+            - Model and configuration values are captured as text
+            - Old/new part IDs preserve traceability to part_data
+            - Old/new numbers and names are independent snapshot values
+            ---
+            FORMATTED VALUES:
+            - old/new_quantity_per_line always include line codes, for example
+              'HAA101: 2; HAA201: 2'
+            - old/new_line_names contain aggregated work centers
+            - old/new_supplier_names contain aggregated suppliers
+            - workshop codes/names are aggregated independently for both sides
+            ---
+            CHANGE ATTRIBUTES:
+            - interchangeable and production_part_disposal are copied from
+              part_to_breakpoint
+            - stock_3029 stores the old-part safety-stock quantity
+            ---
+            BUSINESS RULES:
+            - Historical snapshots are read-only at the application layer
+            - Deleting a notification version cascades to its part snapshots
+            - Referenced PartToBreakpoint and PartData records cannot be deleted
+            ---
+            AUDIT:
+            - created_at, updated_at, created_by_user_id, updated_by_user_id
+            """
+        },
+    )
+
+    notification_part_id = Column(
+        String(40),
+        primary_key=True,
+        server_default=text("'NPD_' || gen_random_uuid()::text"),
+        unique=True,
+        nullable=False
+    )
+    notification_id = Column(
+        String(40),
+        ForeignKey(
+            'notification_data.notification_id',
+            ondelete='CASCADE'
+        ),
+        nullable=False,
+        comment="Notification version owning this part snapshot"
+    )
+    part_to_breakpoint_id = Column(
+        String(40),
+        ForeignKey(
+            'part_to_breakpoint.part_to_breakpoint_id',
+            ondelete='RESTRICT'
+        ),
+        nullable=False,
+        comment="Source part transition captured by this snapshot"
+    )
+
+    # Model and configuration snapshot
+    model_id = Column(String(40), nullable=False)
+    configuration_id = Column(String(40), nullable=False)
+    bom_product_code = Column(String(20), nullable=True)
+    model_code = Column(String(15), nullable=True)
+    model_name = Column(String(50), nullable=True)
+    configuration = Column(String(50), nullable=True)
+
+    # Old part snapshot
+    old_part_id = Column(
+        String(40),
+        ForeignKey('part_data.part_id', ondelete='RESTRICT'),
+        nullable=True
+    )
+    old_part_number = Column(String(50), nullable=True)
+    old_part_name_ch = Column(String(100), nullable=True)
+    old_part_name_ru = Column(String(100), nullable=True)
+    old_quantity_per_line = Column(
+        Text,
+        nullable=True,
+        comment="Old-part quantities, e.g. 'HAA101: 2; HAA201: 3'"
+    )
+    old_line_names = Column(Text, nullable=True)
+    old_supplier_names = Column(Text, nullable=True)
+    old_workshop_codes = Column(Text, nullable=True)
+    old_workshop_names = Column(Text, nullable=True)
+
+    # New part snapshot
+    new_part_id = Column(
+        String(40),
+        ForeignKey('part_data.part_id', ondelete='RESTRICT'),
+        nullable=True
+    )
+    new_part_number = Column(String(50), nullable=True)
+    new_part_name_ch = Column(String(100), nullable=True)
+    new_part_name_ru = Column(String(100), nullable=True)
+    new_quantity_per_line = Column(
+        Text,
+        nullable=True,
+        comment="New-part quantities, e.g. 'HAA101: 2; HAA201: 3'"
+    )
+    new_line_names = Column(Text, nullable=True)
+    new_supplier_names = Column(Text, nullable=True)
+    new_workshop_codes = Column(Text, nullable=True)
+    new_workshop_names = Column(Text, nullable=True)
+
+    # Change attributes
+    interchangeable = Column(String(40), nullable=True)
+    production_part_disposal = Column(String(40), nullable=True)
+    stock_3029 = Column(
+        Numeric(12, 3),
+        nullable=True,
+        comment="Old-part safety stock captured for this version"
+    )
+
+    # Audit fields
+    created_at = Column(
+        DateTime,
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime,
+        nullable=True,
+        onupdate=func.now()
+    )
+    created_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+    updated_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+
+    # Relationships
+    notification = relationship(
+        'NotificationData',
+        back_populates='part_snapshots',
+        lazy='joined'
+    )
+    part_to_breakpoint = relationship(
+        'PartToBreakpoint',
+        lazy='joined'
+    )
+    old_part = relationship(
+        'PartData',
+        foreign_keys=[old_part_id],
+        lazy='joined'
+    )
+    new_part = relationship(
+        'PartData',
+        foreign_keys=[new_part_id],
         lazy='joined'
     )
     created_by = relationship(
@@ -3960,14 +4344,15 @@ class PartToModel(Base):
             - part_id: References part_data
             - model_id: References model_data
             - configuration_id: References configuration_data
-            - part_per_vehicle: Quantity used per vehicle for this configuration
+            - line_quantities: Line-specific quantities via part_to_model_line
             - is_active: Whether this part is active for this specific model
             - deactivated_at: When this association was deactivated
             - deactivated_by_breakpoint_id: Which breakpoint caused deactivation
             ---
             BUSINESS RULES:
             - Defines which parts go into which vehicle models with specific configuration
-            - Different configurations may use different quantities of the same part
+            - Different lines may use different quantities of the same part;
+              quantities are stored in part_to_model_line
             - Used for BOM configuration and costing
             - A part can be active for some models and inactive for others
             - Universal parts have multiple active PartToModel records
@@ -3989,11 +4374,6 @@ class PartToModel(Base):
         String(40),
         ForeignKey('configuration_data.configuration_id', ondelete='RESTRICT'),
         primary_key=True
-    )
-    part_per_vehicle = Column(
-        SmallInteger,
-        CheckConstraint('part_per_vehicle > 0'),
-        nullable=True
     )
     is_active = Column(
         Boolean,
@@ -4048,6 +4428,12 @@ class PartToModel(Base):
         lazy='joined',
         back_populates='deactivated_part_models'
     )
+    line_quantities = relationship(
+        'PartToModelLine',
+        back_populates='part_model',
+        lazy='selectin',
+        cascade='all, delete-orphan'
+    )
     created_by = relationship(
         'UserData',
         foreign_keys=[created_by_user_id],
@@ -4066,6 +4452,125 @@ class PartToModel(Base):
             bp = self.deactivation_breakpoint
             return bp.breakpoint_date_fact or bp.breakpoint_date_plan
         return None
+
+
+class PartToModelLine(Base):
+    '''
+    Junction table storing line-specific part quantities per vehicle.
+
+    Each row extends one PartToModel association with a production line.
+    The composite foreign key guarantees that part, model and configuration
+    match an existing PartToModel record.
+    '''
+    __tablename__ = 'part_to_model_line'
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ['part_id', 'model_id', 'configuration_id'],
+            [
+                'part_to_model.part_id',
+                'part_to_model.model_id',
+                'part_to_model.configuration_id',
+            ],
+            ondelete='CASCADE'
+        ),
+        Index('idx_ptml_line_id', 'line_id'),
+        Index('idx_ptml_model_line', 'model_id', 'line_id'),
+        {
+            'comment': """
+            PURPOSE: Line-specific quantities of parts per vehicle
+            ---
+            COLUMN DESCRIPTION:
+            - part_id: Part from the parent PartToModel association
+            - model_id: Model from the parent PartToModel association
+            - configuration_id: Configuration from the parent association
+            - line_id: Production line where the part is installed
+            - part_per_vehicle: Quantity installed on this line per vehicle
+            ---
+            BUSINESS RULES:
+            - Quantity depends on part, model, configuration and line
+            - The same part may have different quantities on different lines
+            - Parent PartToModel must exist before a quantity row is created
+            - Deleting the parent PartToModel cascades to its line quantities
+            - A line cannot be deleted while quantity rows reference it
+            - Quantity is positive when present; NULL means unknown
+            ---
+            AUDIT:
+            - created_at, updated_at, created_by_user_id, updated_by_user_id
+            """
+        },
+    )
+
+    part_id = Column(
+        String(40),
+        primary_key=True,
+        nullable=False
+    )
+    model_id = Column(
+        String(40),
+        primary_key=True,
+        nullable=False
+    )
+    configuration_id = Column(
+        String(40),
+        primary_key=True,
+        nullable=False
+    )
+    line_id = Column(
+        String(40),
+        ForeignKey('line_data.line_id', ondelete='RESTRICT'),
+        primary_key=True,
+        nullable=False
+    )
+    part_per_vehicle = Column(
+        SmallInteger,
+        CheckConstraint('part_per_vehicle > 0'),
+        nullable=True,
+        comment="Quantity per vehicle for this part/model/configuration/line"
+    )
+
+    # Audit fields
+    created_at = Column(
+        DateTime,
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime,
+        nullable=True,
+        onupdate=func.now()
+    )
+    created_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+    updated_by_user_id = Column(
+        String(40),
+        ForeignKey('user_data.user_id', ondelete='SET NULL'),
+        nullable=True
+    )
+
+    # Relationships
+    part_model = relationship(
+        'PartToModel',
+        back_populates='line_quantities',
+        lazy='joined'
+    )
+    line = relationship(
+        'LineData',
+        back_populates='model_quantities',
+        lazy='joined'
+    )
+    created_by = relationship(
+        'UserData',
+        foreign_keys=[created_by_user_id],
+        lazy='select'
+    )
+    updated_by = relationship(
+        'UserData',
+        foreign_keys=[updated_by_user_id],
+        lazy='select'
+    )
 
 
 class PartToColor(Base):
