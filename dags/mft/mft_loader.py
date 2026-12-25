@@ -38,7 +38,8 @@ Loading Architecture:
         - part_to_model: Links parts to model configurations
         - part_to_line: Links parts to production lines
         - part_to_color: Links parts to color
-        - configuration_to_transmission: Links configuration to transmission 
+        - configuration_to_transmission: Links configuration to transmission
+        - part_to_model_line: Stores line-specific quantities per vehicle
 
 Database Operations:
     - Uses PostgreSQL's ON CONFLICT DO NOTHING for idempotent inserts
@@ -121,10 +122,10 @@ Logging:
     - ERROR level: Failed operations with full traceback
 
 Maintainer: PLD Engineering Center
-Version: 1.1.0
+Version: 1.2.0
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Created: 2026-01-12
-Last Modified: 2026-12-02
+Last Modified: 2026-12-25
 License: MIT
 Status: Production
 """
@@ -161,7 +162,7 @@ from database.database import (
     LineData, TransmissionData, ColorData,
     # Junction tables
     PartToBox, BoxToPallet, PartToModel, PartToLine,
-    PartToColor, ConfigurationToTransmission
+    PartToModelLine, PartToColor, ConfigurationToTransmission
 )
 
 # Logger setup
@@ -276,15 +277,16 @@ def _bulk_insert_dataframe(
                     )
                     return 0
 
-    try:
-        records = df.to_dicts()
+    records = df.to_dicts()
 
+    try:
         # Constraint name mapping for junction tables
         junction_table_constraints = {
             'part_to_box': 'part_to_box_pkey',
             'box_to_pallet': 'box_to_pallet_pkey',
             'part_to_model': 'part_to_model_pkey',
             'part_to_line': 'part_to_line_pkey',
+            'part_to_model_line': 'part_to_model_line_pkey',
             'part_to_color': 'part_to_color_pkey',
             'configuration_to_transmission': 'configuration_to_transmission_pkey'
         }
@@ -858,6 +860,7 @@ def _prepare_junction_dataframes(
     eliminating duplicate validation logic.
     """
     mapped_data: dict[str, Any] = {}
+    part_to_model_source: Optional[pl.DataFrame] = None
 
     # Mapping between DataFrame keys and mapper junction types
     junction_type_mapping: dict[str, str] = {
@@ -927,6 +930,10 @@ def _prepare_junction_dataframes(
                 logger.debug("Empty DataFrame after mapping for: %s", junction_type)
                 continue
 
+            if df_key == 'part_to_model':
+                # Keep line-dependent quantities before parent-row deduplication.
+                part_to_model_source = df_mapped
+
             # Remove duplicates using mapper's configuration
             unique_cols = deduplication_config.get(junction_type)
             if unique_cols:
@@ -966,7 +973,112 @@ def _prepare_junction_dataframes(
             logger.debug(traceback.format_exc())
             continue
 
+    if part_to_model_source is not None:
+        _add_part_to_model_line(mapped_data, part_to_model_source)
+
     return mapped_data
+
+
+def _add_part_to_model_line(
+    mapped_data: dict[str, dict[str, Any]],
+    part_to_model_source: pl.DataFrame,
+) -> None:
+    """
+    Build line-specific quantities from mapped part_to_model source rows.
+
+    Each source row carries a transient line_id resolved from the same MFT
+    Excel row as part_per_vehicle. This preserves different quantities for
+    different lines without a many-to-many join by part_id alone.
+
+    The transient line_id and part_per_vehicle columns are removed from the
+    parent part_to_model DataFrame before its bulk insert.
+
+    Args:
+        mapped_data: Prepared junction DataFrames and their model classes.
+        part_to_model_source: Mapped model relations before deduplication.
+
+    Raises:
+        ValueError: If mapped source rows do not contain line_id.
+    """
+    part_to_model_data = mapped_data.get('part_to_model')
+    part_to_line_data = mapped_data.get('part_to_line')
+
+    if part_to_model_data is not None:
+        part_to_model_data['df'] = part_to_model_data['df'].drop(
+            ['part_per_vehicle', 'line_id'],
+            strict=False,
+        )
+
+    if part_to_model_data is None or part_to_line_data is None:
+        return
+
+    if 'line_id' not in part_to_model_source.columns:
+        raise ValueError(
+            "Mapped part_to_model data must contain line_id; "
+            "ensure LINE_CODE is included in PART_TO_MODEL_COLS."
+        )
+
+    quantity_source = part_to_model_source
+    if 'part_per_vehicle' not in quantity_source.columns:
+        quantity_source = quantity_source.with_columns(
+            pl.lit(None, dtype=pl.Int16).alias('part_per_vehicle')
+        )
+
+    line_quantities_df = (
+        quantity_source
+        .select([
+            'part_id',
+            'model_id',
+            'configuration_id',
+            'line_id',
+            'part_per_vehicle',
+        ])
+        .unique(
+            subset=[
+                'part_id',
+                'model_id',
+                'configuration_id',
+                'line_id',
+            ],
+            keep='first',
+        )
+    )
+
+    line_quantities_df = (
+        quantity_source
+        .join(
+            part_to_line_data['df'],
+            on='part_id',
+            how='inner',
+        )
+        .select([
+            'part_id',
+            'model_id',
+            'configuration_id',
+            'line_id',
+            'part_per_vehicle',
+        ])
+        .unique(
+            subset=[
+                'part_id',
+                'model_id',
+                'configuration_id',
+                'line_id',
+            ],
+            keep='first',
+        )
+    )
+
+    mapped_data['part_to_model_line'] = {
+        'df': line_quantities_df,
+        'model_class': PartToModelLine,
+        'junction_type': 'part_to_model_line',
+    }
+
+    logger.debug(
+        "Prepared %d line-specific part quantities",
+        line_quantities_df.height,
+    )
 
 
 def load_junction_tables(
@@ -1183,7 +1295,8 @@ def load_junction_tables(
         # Load sequence
         load_sequence: list[str] = [
             'part_to_box', 'box_to_pallet', 'part_to_model', 'part_to_line',
-            'part_to_color', 'configuration_to_transmission'
+            'part_to_model_line', 'part_to_color',
+            'configuration_to_transmission'
         ]
 
         for df_key in load_sequence:
