@@ -130,7 +130,8 @@ JUNCTION TABLES COLUMNS (UPPERCASE for Excel extraction):
           BOX_PER_PALLET
 
     PART_TO_MODEL_COLS: Part-to-model junction
-        - PART_NUMBER, MODEL_CODE, CONFIGURATION, PART_PER_VEHICLE
+        - PART_NUMBER, MODEL_CODE, CONFIGURATION, PART_PER_VEHICLE, LINE_CODE
+          (LINE_CODE is a transient field used to build part_to_model_line)
 
     PART_TO_LINE_COLS: Part-to-line junction
         - PART_NUMBER, LINE_CODE
@@ -353,11 +354,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.7.0
+Version: 2.8.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-22
+Last Modified: 2026-12-25
 License: MIT
 Status: Production
 """
@@ -479,6 +480,7 @@ PART_TO_MODEL_COLS: list[str] = [
     'MODEL_CODE',
     'CONFIGURATION',
     'PART_PER_VEHICLE',
+    'LINE_CODE',
 ]
 
 # Part-to-Line junction columns
