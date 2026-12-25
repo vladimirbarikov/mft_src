@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from database.database import ModelData, ConfigurationData, PartData, PartToModel
+from database.database import ModelData, ConfigurationData, LineData, PartData, PartToModel
 from database.views import ActivePartsFullView, PartHistoryView
 from endpoints.auth import (
     generate_token,
@@ -388,7 +388,8 @@ def test_modify_with_actual_change_returns_200(
         original_part_id=None,
     )
     fake_session.set_get_result(PartData, 'PRT_1', old_part)
-    fake_session.set_rows(ModelData, [SimpleNamespace(model_id='MDL_1')])
+    fake_session.set_rows(ModelData, [SimpleNamespace(model_id="MDL_1")])
+    fake_session.set_rows(LineData, [SimpleNamespace(line_id='LNE_1')])
     fake_session.set_rows(ConfigurationData, [SimpleNamespace(configuration_id='CFG_1')])
     fake_session.set_rows(ActivePartsFullView, [_active_view_row()])
     # MAX(version_number)+1 -> 2 (create_virtual_breakpoint is mocked,
