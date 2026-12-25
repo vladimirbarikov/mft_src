@@ -35,6 +35,7 @@ from typing import Any
 
 import polars as pl
 import pytest
+from unittest.mock import Mock
 
 # The relative path to the root project directory
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +46,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from sqlalchemy.sql.dml import Insert  # noqa: E402
 from sqlalchemy.sql.elements import TextClause  # noqa: E402
 
-from database.database import BreakpointData, SupplierData  # noqa: E402
+from database.database import BreakpointData, SupplierData, PartToModelLine  # noqa: E402
 from dags.bp import bp_loader  # noqa: E402
 from dags.bp.bp_mapper import BPObjectMapper  # noqa: E402
 from dags.bp.bp_loader import (  # noqa: E402
@@ -923,7 +924,6 @@ class TestActivateDeactivate:
             'PRT_1',
             'MDL_1',
             'CFG_1',
-            2,
             'BPT_1',
             is_active=is_active,
         ) is True
@@ -931,7 +931,7 @@ class TestActivateDeactivate:
         call = recorder.without_calls[0]
         assert call['model'] == 'PartToModel'
         assert call['values']['is_active'] is is_active
-        assert call['values']['part_per_vehicle'] == 2
+        assert 'part_per_vehicle' not in call['values']
         assert call['conflict_cols'] == [
             'part_id', 'model_id', 'configuration_id'
         ]
@@ -945,6 +945,48 @@ class TestActivateDeactivate:
         connection = FakeConnection(text_rowcount=0)
         service = make_service(connection=connection)
         assert service.deactivate_part_for_model('PRT_1', 'MDL_1', 'BPT_1') is False
+
+    def test_set_part_model_line_quantity_upsert(self, monkeypatch):
+        """Upsert quantity using the full composite key."""
+        service = make_service()
+        insert_factory = Mock()
+        insert_statement = Mock()
+        values_statement = Mock()
+        final_statement = Mock()
+        execute = Mock()
+
+        insert_factory.return_value = insert_statement
+        insert_statement.values.return_value = values_statement
+        values_statement.on_conflict_do_update.return_value = final_statement
+
+        monkeypatch.setattr(
+            'dags.bp.bp_loader.pg_insert',
+            insert_factory,
+        )
+        monkeypatch.setattr(service.connection, 'execute', execute)
+
+        assert service.set_part_model_line_quantity(
+            'PRT_1',
+            'MDL_1',
+            'CFG_1',
+            'LNE_1',
+            2,
+        ) is True
+
+        expected_values = {
+            'part_id': 'PRT_1',
+            'model_id': 'MDL_1',
+            'configuration_id': 'CFG_1',
+            'line_id': 'LNE_1',
+            'part_per_vehicle': 2,
+        }
+        insert_factory.assert_called_once_with(PartToModelLine)
+        insert_statement.values.assert_called_once_with(expected_values)
+        values_statement.on_conflict_do_update.assert_called_once_with(
+            constraint='part_to_model_line_pkey',
+            set_={'part_per_vehicle': 2},
+        )
+        execute.assert_called_once_with(final_statement)
 
 
 class TestCreatePartToBreakpoint:
