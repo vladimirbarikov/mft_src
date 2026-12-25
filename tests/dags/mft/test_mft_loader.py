@@ -103,6 +103,7 @@ class FakeConnection:
 
     def execute(self, statement, params=None):
         """Record the statement and return a canned result."""
+        del params
         self.executed.append(statement)
 
         if isinstance(statement, TextClause):
@@ -169,6 +170,7 @@ class StubMapper:
 
     def map_junction_records(self, junction_df, junction_type):
         """Return canned mapped records for the junction type."""
+        del junction_df
         self.junction_calls.append(junction_type)
         return self.junction_records.get(junction_type, [])
 
@@ -185,6 +187,7 @@ class StubMapper:
 
     def get_supplier_mapping(self, lang='en'):
         """Return a canned supplier mapping."""
+        del lang
         return self._static_mapping()
 
     def get_part_mapping(self):
@@ -484,7 +487,7 @@ class TestBulkInsertDataframe:
         sql = compiled_sql(fake_connection.executed[0])
         assert 'ON CONFLICT (color_code) DO NOTHING' in sql
 
-    def test_rowcount_returned(self, fake_connection, supplier_df):
+    def test_rowcount_returned(self, supplier_df):
         connection = FakeConnection(rowcount=5)
         engine = make_engine(connection)
         result = _bulk_insert_dataframe(
@@ -493,7 +496,7 @@ class TestBulkInsertDataframe:
         assert result == 5
 
     def test_none_rowcount_returns_record_count(
-        self, fake_connection, supplier_df
+        self, supplier_df
     ):
         connection = FakeConnection(rowcount=None)
         engine = make_engine(connection)
@@ -703,6 +706,7 @@ class TestPrepareJunctionDataframes:
                     'part_id': 'PRT-1',
                     'model_id': 'MDL-1',
                     'configuration_id': 'CFG-1',
+                    'line_id': 'LNE_1',
                 },
             ],
             'part_to_line': [
@@ -716,11 +720,24 @@ class TestPrepareJunctionDataframes:
             ],
         })
 
-    def test_all_six_junction_types_mapped(self, junction_dfs):
+    def test_all_junction_types_mapped(self, junction_dfs):
         mapper = self._stub_mapper()
         mapped_data = _prepare_junction_dataframes(junction_dfs, make_mapper(mapper))
 
-        assert set(mapped_data.keys()) == set(junction_dfs.keys())
+        assert set(mapped_data.keys()) == (
+            set(junction_dfs.keys()) | {'part_to_model_line'}
+        )
+        assert (
+            'part_per_vehicle'
+            not in mapped_data['part_to_model']['df'].columns
+        )
+        assert mapped_data['part_to_model_line']['df'].columns == [
+            'part_id',
+            'model_id',
+            'configuration_id',
+            'line_id',
+            'part_per_vehicle',
+        ]
         assert mapped_data['part_to_box']['model_class'] is PartToBox
         assert mapped_data['box_to_pallet']['model_class'] is BoxToPallet
         assert mapped_data['part_to_model']['model_class'] is PartToModel
@@ -795,6 +812,74 @@ class TestPrepareJunctionDataframes:
         df_mapped = mapped_data['configuration_to_transmission']['df']
         assert df_mapped.height == 1
 
+    def test_line_specific_quantities_survive_parent_deduplication(self):
+        """Preserve different quantities for each production line."""
+        mapper = self._stub_mapper()
+
+        def map_records(junction_df, junction_type):
+            del junction_df
+            if junction_type == 'part_to_model':
+                return [
+                    {
+                        'part_id': 'PRT_1',
+                        'model_id': 'MDL_1',
+                        'configuration_id': 'CFG_1',
+                        'line_id': 'LNE_1',
+                        'part_per_vehicle': 2,
+                    },
+                    {
+                        'part_id': 'PRT_1',
+                        'model_id': 'MDL_1',
+                        'configuration_id': 'CFG_1',
+                        'line_id': 'LNE_2',
+                        'part_per_vehicle': 4,
+                    },
+                ]
+            if junction_type == 'part_to_line':
+                return [
+                    {'part_id': 'PRT_1', 'line_id': 'LNE_1'},
+                    {'part_id': 'PRT_1', 'line_id': 'LNE_2'},
+                ]
+            return []
+
+        mapper.map_junction_records = map_records
+        source_df = pl.DataFrame({'part_number': ['PN-001']})
+        mapped_data = _prepare_junction_dataframes(
+            {
+                'part_to_model': source_df,
+                'part_to_line': source_df,
+            },
+            make_mapper(mapper),
+        )
+
+        assert mapped_data['part_to_model']['df'].height == 1
+        assert (
+            'part_per_vehicle'
+            not in mapped_data['part_to_model']['df'].columns
+        )
+
+        quantity_rows = (
+            mapped_data['part_to_model_line']['df']
+            .sort('line_id')
+            .to_dicts()
+        )
+        assert quantity_rows == [
+            {
+                'part_id': 'PRT_1',
+                'model_id': 'MDL_1',
+                'configuration_id': 'CFG_1',
+                'line_id': 'LNE_1',
+                'part_per_vehicle': 2,
+            },
+            {
+                'part_id': 'PRT_1',
+                'model_id': 'MDL_1',
+                'configuration_id': 'CFG_1',
+                'line_id': 'LNE_2',
+                'part_per_vehicle': 4,
+            },
+        ]
+
 
 # ---------------------------------------------------------------------------
 # load_core_entity_tables
@@ -842,6 +927,7 @@ class TestLoadCoreEntityTables:
         captured = {}
 
         def fake_bulk_insert(engine, df, table_name, model_class, **kwargs):
+            del engine, model_class, kwargs
             captured[table_name] = df
             return df.height
 
@@ -867,6 +953,7 @@ class TestLoadCoreEntityTables:
         captured = {}
 
         def fake_bulk_insert(engine, df, table_name, model_class, **kwargs):
+            del engine, model_class, kwargs
             captured[table_name] = df
             return df.height
 
