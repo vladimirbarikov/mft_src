@@ -123,11 +123,11 @@ DEPENDENCIES:
     pyjwt 2.8.0+         - JWT authentication
     SQLAlchemy 1.4.54+   - Database ORM
 
-Version: 1.1.1
+Version: 1.2.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-12-04
-Last Modified: 2026-12-17
+Last Modified: 2026-12-25
 License: MIT
 Status: Development
 """
@@ -185,6 +185,7 @@ from database.database import (
     NotificationData,
     PartToBreakpoint,
     PartToModel,
+    PartToModelLine,
     ConfigurationToTransmission,
 )
 
@@ -490,14 +491,20 @@ class BPModifyService(BaseModifyService):
             return 'UPDATE'
         return 'REPLACE'
 
-    def _part_per_vehicle(self, part, ptb) -> Optional[int]:
-        """part_per_vehicle for this part on the ptb model+configuration."""
-        if part is None:
+    def _part_per_vehicle(self, part, ptb, line) -> Optional[int]:
+        """Return quantity for the ptb model/configuration and resolved line."""
+        if part is None or line is None:
             return None
+
         for ptm in (part.models or []):
-            if (ptm.model_id == ptb.model_id
-                    and ptm.configuration_id == ptb.configuration_id):
-                return ptm.part_per_vehicle
+            if (
+                ptm.model_id == ptb.model_id
+                and ptm.configuration_id == ptb.configuration_id
+            ):
+                for quantity in (ptm.line_quantities or []):
+                    if quantity.line_id == line.line_id:
+                        return quantity.part_per_vehicle
+
         return None
 
     @staticmethod
@@ -582,7 +589,7 @@ class BPModifyService(BaseModifyService):
         pallet = btp.pallet if btp is not None else None
 
         return {
-            'part_per_vehicle': self._part_per_vehicle(part, ptb),
+            'part_per_vehicle': self._part_per_vehicle(part, ptb, line),
             'part_weight_kg': self._numeric(part.part_weight_kg) if part else None,
             # Workcenter / workshop
             'workcenter_code': line.line_code if line else None,
@@ -830,13 +837,17 @@ class BPModifyService(BaseModifyService):
 
             # --- Old leg: deactivate PartToModel ------------------------
             if ptb.old_part_id:
-                old_ptm = self.session.query(PartToModel).where(
-                    PartToModel.part_id == ptb.old_part_id,
-                    PartToModel.model_id == ptb.model_id,
-                    PartToModel.configuration_id == ptb.configuration_id
-                ).first()
-                if old_ptm is not None:
-                    old_part_per_vehicle = old_ptm.part_per_vehicle
+                if ptb.line_id:
+                    old_quantity = self.session.query(PartToModelLine).where(
+                        PartToModelLine.part_id == ptb.old_part_id,
+                        PartToModelLine.model_id == ptb.model_id,
+                        PartToModelLine.configuration_id == ptb.configuration_id,
+                        PartToModelLine.line_id == ptb.line_id,
+                    ).first()
+                    if old_quantity is not None:
+                        old_part_per_vehicle = (
+                            old_quantity.part_per_vehicle
+                        )
 
                 result = self.session.execute(
                     text("""
@@ -909,11 +920,28 @@ class BPModifyService(BaseModifyService):
                     ptm.part_id = ptb.new_part_id
                     ptm.model_id = ptb.model_id
                     ptm.configuration_id = ptb.configuration_id
-                    ptm.part_per_vehicle = old_part_per_vehicle
                     ptm.is_active = True
                     self.apply_audit_fields(ptm)
                     self.session.add(ptm)
                     created_links += 1
+
+                if ptb.line_id:
+                    new_quantity = self.session.query(PartToModelLine).where(
+                        PartToModelLine.part_id == ptb.new_part_id,
+                        PartToModelLine.model_id == ptb.model_id,
+                        PartToModelLine.configuration_id == ptb.configuration_id,
+                        PartToModelLine.line_id == ptb.line_id,
+                    ).first()
+
+                    if new_quantity is None:
+                        new_quantity = PartToModelLine()
+                        new_quantity.part_id = ptb.new_part_id
+                        new_quantity.model_id = ptb.model_id
+                        new_quantity.configuration_id = ptb.configuration_id
+                        new_quantity.line_id = ptb.line_id
+                        new_quantity.part_per_vehicle = old_part_per_vehicle
+                        self.apply_audit_fields(new_quantity)
+                        self.session.add(new_quantity)
 
                 # Clear a stale deactivation mark on the new part version
                 clear_result = self.session.execute(
