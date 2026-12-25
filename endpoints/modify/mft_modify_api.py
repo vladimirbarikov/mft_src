@@ -51,11 +51,10 @@ KEY FEATURES:
         - Unified interface for all modification types
         - No need to understand internal database structure
 
-    8. Zero Schema Changes:
-        - Uses existing tables: breakpoint_data, part_data,
-          part_to_breakpoint, part_to_model
-        - Complete compatibility with BP pipeline
-        - No database migrations required
+    8. Line-Specific Quantities:
+        - Quantities are stored in part_to_model_line
+        - line_code is required when changing part_per_vehicle
+        - New versions retain their production-line relationship
 
 BUSINESS VALUE:
     - Before: Manual changes were lost in history (no breakpoint_id)
@@ -107,11 +106,11 @@ DEPENDENCIES:
     pyjwt 2.8.0+         - JWT authentication
     SQLAlchemy 1.4.54+   - Database ORM
 
-Version: 1.1.2
+Version: 1.2.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-08-18
-Last Modified: 2026-12-10
+Last Modified: 2026-12-25
 License: MIT
 Status: Development
 """
@@ -171,7 +170,7 @@ from database.database import (
     ConfigurationData, WorkshopData, LineData, BreakpointData,
     # Junction tables
     PartToBox, BoxToPallet, PartToModel,
-    PartToLine, PartToBreakpoint,
+    PartToLine, PartToModelLine, PartToBreakpoint,
 )
 from database.views import PartHistoryView, ActivePartsFullView
 
@@ -386,18 +385,22 @@ def _validation_error_response(exc: ValidationError) -> Dict[str, Any]:
 class ManualChangeService(BaseModifyService):
     """Service for handling manual part changes with virtual breakpoints."""
 
-    def get_active_version(self, part_number: str, model_code: str) -> Optional[Dict[str, Any]]:
-        """
-        Get currently active version of part for model using ActivePartsFullView.
-
-        Использует представление v_active_parts_full, которое уже содержит
-        все необходимые данные и фильтрует только активные записи.
-        """
-        part = self.session.query(ActivePartsFullView).where(
+    def get_active_version(
+        self,
+        part_number: str,
+        model_code: str,
+        line_code: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Get the active part version for a model and optional line."""
+        filters = [
             ActivePartsFullView.part_number == part_number,
             ActivePartsFullView.model_code == model_code,
-            ActivePartsFullView.is_active.is_(True)
-        ).first()
+            ActivePartsFullView.is_active.is_(True),
+        ]
+        if line_code is not None:
+            filters.append(ActivePartsFullView.line_code == line_code)
+
+        part = self.session.query(ActivePartsFullView).where(*filters).first()
 
         if part:
             return {
@@ -411,20 +414,22 @@ class ManualChangeService(BaseModifyService):
                 'created_at': part.created_at,
                 'supplier_name': part.supplier_name,
                 'configuration_id': part.configuration_id,
+                'line_id': part.line_id,
                 'part_per_vehicle': part.part_per_vehicle,
             }
         return None
 
-    def get_part_attributes(self, part_id: str) -> Dict[str, Any]:
-        """
-        Get all attributes of a part version using ActivePartsFullView.
+    def get_part_attributes(
+        self,
+        part_id: str,
+        line_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Get denormalized part attributes, optionally for one line."""
+        filters = [ActivePartsFullView.part_id == part_id]
+        if line_id is not None:
+            filters.append(ActivePartsFullView.line_id == line_id)
 
-        Использует представление v_active_parts_full для получения всех
-        атрибутов детали в денормализованном виде.
-        """
-        part = self.session.query(ActivePartsFullView).where(
-            ActivePartsFullView.part_id == part_id
-        ).first()
+        part = self.session.query(ActivePartsFullView).where(*filters).first()
 
         if not part:
             return {}
@@ -469,7 +474,17 @@ class ManualChangeService(BaseModifyService):
     ) -> Dict[str, Any]:
         """Apply changes to part, creating new version if needed."""
         # 1. Get current active version
-        current = self.get_active_version(part_number, model_code)
+        if 'part_per_vehicle' in changes and not changes.get('line_code'):
+            raise ValueError(
+                "line_code is required when changing part_per_vehicle"
+            )
+
+        current = self.get_active_version(
+            part_number,
+            model_code,
+            changes.get('line_code'),
+        )
+
         if not current:
             raise ValueError(f"Part {part_number} not found for model {model_code}")
 
@@ -477,7 +492,10 @@ class ManualChangeService(BaseModifyService):
         old_version = current['version_number']
 
         # 2. Get current attributes
-        current_attrs = self.get_part_attributes(old_part_id)
+        current_attrs = self.get_part_attributes(
+            old_part_id,
+            current.get('line_id'),
+        )
 
         # 3. Detect actual changes
         actual_changes = {}
@@ -519,18 +537,45 @@ class ManualChangeService(BaseModifyService):
         model_id = self._get_model_id(model_code)
         config_id = self._get_configuration_id(actual_changes.get('configuration', current_attrs.get('configuration')))
 
-        # 6. Deactivate old version
+        # 6. Line resolution
+        line_code = actual_changes.get(
+            'line_code',
+            current_attrs.get('line_code'),
+        )
+        if not line_code:
+            raise ValueError("Active part has no production line")
+
+        line_id = self._ensure_line(
+            line_code,
+            actual_changes.get(
+                'line_name',
+                current_attrs.get('line_name'),
+            ),
+            actual_changes.get(
+                'workshop_code',
+                current_attrs.get('workshop_code'),
+            ),
+        )
+        if not line_id:
+            raise ValueError(f"Production line not found: {line_code}")
+
+        # 7. Deactivate old version
         self._deactivate_part_for_model(old_part_id, model_id, bp.breakpoint_id)
 
-        # 7. Activate new version
+        # 8. Activate new version
+        self._ensure_part_to_line(new_part_id, line_id)
         self._activate_part_for_model(
             new_part_id,
             model_id,
             config_id,
-            actual_changes.get('part_per_vehicle', current_attrs.get('part_per_vehicle'))
+            line_id,
+            actual_changes.get(
+                'part_per_vehicle',
+                current_attrs.get('part_per_vehicle'),
+            ),
         )
 
-        # 8. Create transition record
+        # 9. Create transition record
         self._create_transition(new_part_id, old_part_id, bp.breakpoint_id, model_id, config_id)
 
         logger.info(
@@ -635,15 +680,6 @@ class ManualChangeService(BaseModifyService):
                 if box_id:
                     box_per_pallet = changes.get('box_per_pallet', current_attrs.get('box_per_pallet'))
                     self._ensure_box_to_pallet(new_part.part_id, box_id, pallet_id, box_per_pallet)
-
-        # Handle line
-        if 'line_code' in changes or 'workshop_code' in changes:
-            line_code = changes.get('line_code', current_attrs.get('line_code'))
-            if line_code:
-                workshop_code = changes.get('workshop_code', current_attrs.get('workshop_code'))
-                line_id = self._ensure_line(line_code, changes.get('line_name'), workshop_code)
-                if line_id:
-                    self._ensure_part_to_line(new_part.part_id, line_id)
 
         return new_part
 
@@ -912,29 +948,47 @@ class ManualChangeService(BaseModifyService):
         part_id: str,
         model_id: str,
         config_id: str,
-        part_per_vehicle: Optional[int]
-    ):
-        """Activate part for model."""
+        line_id: str,
+        part_per_vehicle: Optional[int],
+    ) -> None:
+        """Activate a model link and upsert its line-specific quantity."""
         existing = self.session.query(PartToModel).where(
             PartToModel.part_id == part_id,
             PartToModel.model_id == model_id,
-            PartToModel.configuration_id == config_id
+            PartToModel.configuration_id == config_id,
         ).first()
 
         if existing:
             existing.is_active = True
             existing.deactivated_by_breakpoint_id = None
-            if part_per_vehicle:
-                existing.part_per_vehicle = part_per_vehicle
         else:
-            # Create a PartToModel object by assigning attributes.
             ptm = PartToModel()
             ptm.part_id = part_id
             ptm.model_id = model_id
             ptm.configuration_id = config_id
-            ptm.part_per_vehicle = part_per_vehicle
             ptm.is_active = True
             self.session.add(ptm)
+
+        self.session.flush()
+
+        quantity = self.session.query(PartToModelLine).where(
+            PartToModelLine.part_id == part_id,
+            PartToModelLine.model_id == model_id,
+            PartToModelLine.configuration_id == config_id,
+            PartToModelLine.line_id == line_id,
+        ).first()
+
+        if quantity:
+            quantity.part_per_vehicle = part_per_vehicle
+        else:
+            quantity = PartToModelLine()
+            quantity.part_id = part_id
+            quantity.model_id = model_id
+            quantity.configuration_id = config_id
+            quantity.line_id = line_id
+            quantity.part_per_vehicle = part_per_vehicle
+            self.apply_audit_fields(quantity)
+            self.session.add(quantity)
 
     def _create_transition(
         self,
