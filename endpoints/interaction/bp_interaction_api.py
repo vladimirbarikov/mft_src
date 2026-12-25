@@ -31,7 +31,8 @@ KEY FEATURES:
        new PartData versions for ADD legs (versioning rule: even an
        existing part ALWAYS gets version_number = max+1 with all
        relationships rebuilt from the draft), staged PartToModel rows
-       (is_active=false), packaging links, part_to_breakpoint legs.
+       (is_active=false), line-specific PartToModelLine quantities,
+       packaging links, part_to_breakpoint legs.
        DELETE legs reference the latest active part version and are
        rejected (422) when the part does not exist.
 
@@ -66,11 +67,11 @@ DEPENDENCIES:
     SQLAlchemy 1.4.54+   - Database ORM
     openpyxl 3.1+        - Excel parsing
 
-Version: 1.1.0
+Version: 1.2.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-12-16
-Last Modified: 2026-12-17
+Last Modified: 2026-12-25
 License: MIT
 Status: Development
 """
@@ -149,6 +150,7 @@ from database.database import (
     PartToColor,
     PartToLine,
     PartToModel,
+    PartToModelLine,
     PartToSupplier,
     SupplierData,
     WorkshopData,
@@ -968,7 +970,11 @@ class BPInteractionService(BaseModifyService):
         line_id = self._resolve_line(leg, warnings)
         color_id = self._resolve_color(leg, warnings)
         self._stage_part_links(part.part_id, supplier_ids, line_id, color_id)
-        model_configs = self._stage_models(leg, part.part_id)
+        model_configs = self._stage_models(
+            leg,
+            part.part_id,
+            line_id,
+        )
         self._stage_ptb_rows(leg, bp, {
             'new_part_id': part.part_id,
             'supplier_id': supplier_ids[0],
@@ -1062,21 +1068,42 @@ class BPInteractionService(BaseModifyService):
         }, model_configs)
 
     def _stage_models(
-        self, leg: Dict[str, Any], part_id: str
+        self,
+        leg: Dict[str, Any],
+        part_id: str,
+        line_id: Optional[str],
     ) -> List[Tuple[str, str]]:
-        """Staged PartToModel rows (is_active=False) per draft model."""
+        """
+        Stage inactive model links and line-specific quantities.
+
+        A quantity row is created only when the draft resolves a production
+        line. Like the inactive PartToModel parent, it becomes visible through
+        active-parts views after bp_modify_api closes the breakpoint.
+        """
         model_configs: List[Tuple[str, str]] = []
         for block in leg['models']:
             model_id, configuration_id = self._resolve_model_config(block)
+
             link = PartToModel()
             link.part_id = part_id
             link.model_id = model_id
             link.configuration_id = configuration_id
-            link.part_per_vehicle = leg.get('part_per_vehicle')
             link.is_active = False
             self.apply_audit_fields(link)
             self.session.add(link)
+
+            if line_id is not None:
+                quantity = PartToModelLine()
+                quantity.part_id = part_id
+                quantity.model_id = model_id
+                quantity.configuration_id = configuration_id
+                quantity.line_id = line_id
+                quantity.part_per_vehicle = leg.get('part_per_vehicle')
+                self.apply_audit_fields(quantity)
+                self.session.add(quantity)
+
             model_configs.append((model_id, configuration_id))
+
         self.session.flush()
         return model_configs
 
