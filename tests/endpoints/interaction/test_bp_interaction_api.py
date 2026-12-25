@@ -9,11 +9,11 @@ and the Flask endpoints via the test client with real JWT tokens.
 
 All Excel inputs are generated in memory via openpyxl — no files on disk.
 
-Version: 1.1.0
+Version: 1.2.0
 Compatibility: Python 3.14.4+, Flask 3.0.3+
 Maintainer: PLD Engineering Center
 Created: 2026-12-16
-Last Modified: 2026-12-17
+Last Modified: 2026-12-25
 License: MIT
 Status: Development
 """
@@ -44,6 +44,7 @@ from database.database import (
     PartToColor,
     PartToLine,
     PartToModel,
+    PartToModelLine,
     PartToSupplier,
     BoxToPallet,
     BoxData,
@@ -1318,7 +1319,12 @@ def test_stage_add_leg_creates_first_version_for_new_part():
 
     model_link = session.added_of(PartToModel)[0]
     assert model_link.is_active is False  # staged, applied at close
-    assert model_link.part_per_vehicle == 3
+    quantity_link = session.added_of(PartToModelLine)[0]
+    assert quantity_link.part_id == part.part_id
+    assert quantity_link.model_id == model_link.model_id
+    assert quantity_link.configuration_id == model_link.configuration_id
+    assert quantity_link.line_id == 'LNE_001'
+    assert quantity_link.part_per_vehicle == 3
 
     ptb = session.added_of(PartToBreakpoint)[0]
     assert ptb.new_part_id == part.part_id
