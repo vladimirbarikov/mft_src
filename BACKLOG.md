@@ -14,17 +14,17 @@ Legend:
 ## 🔴 Critical
 
 - [ ] **Enforce read-only inactive versions in all modify APIs**
-(`endpoints/modify/*_modify_api.py`, 2026-12-21) —
-Audit all versioned modification flows and reject direct changes to records with `is_current=false` using HTTP 409.
-Historical versions may only be read or used as the source for a new active version.
-Add regression tests for every applicable modify API.
+  (`endpoints/modify/*_modify_api.py`, 2026-12-21) —
+  Audit all versioned modification flows and reject direct changes to records with `is_current=false` using HTTP 409.
+  Historical versions may only be read or used as the source for a new active version.
+  Add regression tests for every applicable modify API.
 
 - [ ] **ClamAV is unavailable while antivirus scanning is mandatory**
-(`docker-compose.yml`, `config/clamav_service.py`, 2026-12-19) —
-`production-plan-upload-api` reports `clamav_available:false`,
-and the current upload flow skips scanning when ClamAV is unavailable.
-Reconfigure ClamAV or replace the antivirus service;
-uploads must fail closed until a working scanner is available.
+  (`docker-compose.yml`, `config/clamav_service.py`, 2026-12-19) —
+  `production-plan-upload-api` reports `clamav_available:false`,
+  and the current upload flow skips scanning when ClamAV is unavailable.
+  Reconfigure ClamAV or replace the antivirus service;
+  uploads must fail closed until a working scanner is available.
 
 - [ ] **Before production: rotate all secrets** — THIS IS A
   DEPLOY-TIME requirement, separate from the dev rotation completed
@@ -256,6 +256,14 @@ lookup and add upper/lowercase regression tests.
 ---
 
 ## ✅ Recently closed (keep for context, prune after 3 months)
+
+_2026-12-24_
+- ✅ **Migrate part quantities to line-specific storage**
+  (`database/database.py`, `dags/mft/`, `dags/bp/`, `endpoints/`, 2026-12-25) —
+  Replaced `PartToModel.part_per_vehicle` with `PartToModelLine`; 
+  updated MFT/BP loaders, interaction staging, close/apply logic, 
+  manual modification APIs, active-parts and part-history views,
+  audit triggers, and regression tests. Full test suite: 1419 passed.
 
 _2026-12-24_
 - ✅ **Verify part-to-workshop links in MFT and BP ETL pipelines**
