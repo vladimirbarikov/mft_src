@@ -2,11 +2,11 @@
 # pylint: disable=line-too-long
 # pylint: disable=wrong-import-position
 """
-Column configuration for Material Flow Table Database.
+Configuration constants for Material Flow Table Database.
 
-This module defines all required column names for extracting and transforming
-manufacturing data from Excel files. These constants are used throughout the
-ETL pipeline to ensure consistent column naming across tasks.
+This module centralizes Excel column mappings, ETL transformation settings,
+API validation rules and shared pagination limits. These constants are used
+throughout ETL pipelines and API services to keep data handling consistent.
 
 PIPELINE OVERVIEW:
     - MFT pipeline: static master data (suppliers, parts, boxes, pallets,
@@ -217,6 +217,18 @@ BP CHECKLIST CONFIGURATION:
     BP_CHECKLIST_BOOLEAN_ANSWER_FIELDS: Boolean checklist answers,
         including generated has_remains/completed fields for every stock.
 
+BP NOTIFICATION CONFIGURATION:
+
+    BP_NOTIFICATION_MANUAL_FIELDS: Maps six editable notification fields
+        to synchronized BreakpointData fields; None marks notification-only
+        body numbers.
+
+    BP_NOTIFICATION_COPY_FIELDS: Defines business snapshot and document
+        fields copied into a replacement version.
+
+    BP_NOTIFICATION_MANUAL_TEXT_LIMITS: Limits nullable manual strings.
+        The section contains no ORM imports and no derived database metadata.
+
 PRODUCTION PLAN UPLOAD CONFIGURATION:
 
     PRODUCTION_PLAN_FIXED_COLUMNS: Maps fixed Excel headers in row 3
@@ -254,7 +266,7 @@ PRODUCTION PLAN DISPLAY CONFIGURATION:
     PRODUCTION_PLAN_YEAR_PERIOD_ALIASES: Inputs selecting the thirteen-month
         yearly view (previous December plus the requested year).
 
-CHANGE CLASSIFICATION CONSTANTS
+CHANGE CLASSIFICATION CONSTANTS:
 
     CHANGE_DOMAINS: Change domains
         - supplier, packaging, production, spec, config, color, multi
@@ -274,6 +286,11 @@ ENUM COLUMN MAPPING (single source of truth for enum_validator):
         and after columns_to_lowercase().
         When a new ENUM-backed column is added to a pipeline, ONLY this
         dictionary needs to be updated.
+
+API PAGINATION CONFIGURATION:
+    DEFAULT_PAGE_SIZE: Default number of records returned by paginated APIs.
+    MAX_PAGE_SIZE: Maximum allowed page size, protecting API services and
+        the database from unbounded result sets.
 
 DATABASE MODEL MAPPING (MFT PIPELINE):
 
@@ -354,7 +371,7 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.8.0
+Version: 2.9.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
@@ -987,6 +1004,51 @@ BP_CHECKLIST_TEXT_ANSWER_FIELDS = (
     "equipment_change_dl",
 )
 
+
+# ============================================================================
+# BP NOTIFICATION CONFIGURATION
+# ============================================================================
+
+# Notification manual field -> synchronized BreakpointData field.
+# None means the value exists only in NotificationData.
+BP_NOTIFICATION_MANUAL_FIELDS = {
+    "batch_fact": "batch_fact",
+    "breakpoint_date_fact": "breakpoint_date_fact",
+    "body_number_plan": None,
+    "batch_feedback": "batch_feedback",
+    "breakpoint_date_feedback": "breakpoint_date_feedback",
+    "body_number_feedback": None,
+}
+
+# Business snapshot and document fields copied into a replacement version.
+BP_NOTIFICATION_COPY_FIELDS: tuple[str, ...] = (
+    "batch_plan",
+    "batch_fact",
+    "batch_feedback",
+    "breakpoint_date_plan",
+    "breakpoint_date_fact",
+    "breakpoint_date_feedback",
+    "description_ch",
+    "description_ru",
+    "solution_ch",
+    "solution_ru",
+    "unproduced_batches_note",
+    "safety_stock_note",
+    "body_number_plan",
+    "body_number_feedback",
+    "source_file",
+    "approved_file",
+    "feedback_file",
+)
+
+BP_NOTIFICATION_MANUAL_TEXT_LIMITS: dict[str, int] = {
+    "batch_fact": 10,
+    "body_number_plan": 100,
+    "batch_feedback": 100,
+    "body_number_feedback": 100,
+}
+
+
 # ============================================================================
 # PRODUCTION PLAN UPLOAD — endpoints/upload/production_plan_upload_api.py
 # ============================================================================
@@ -1252,3 +1314,11 @@ ENUM_COLUMN_MAPPING: dict[str, str] = {
     'WORKSHOP_CODE_AFTER': 'WORKSHOP_CODES_ENUM',
     'WORKSHOP_NAME_AFTER': 'WORKSHOP_NAMES_ENUM',
 }
+
+
+# ==============================================================================
+# API PAGINATION CONFIGURATION
+# ==============================================================================
+
+DEFAULT_PAGE_SIZE = 100
+MAX_PAGE_SIZE = 500
