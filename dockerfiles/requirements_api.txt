@@ -17,6 +17,7 @@ python-dotenv==1.2.1
 openpyxl>=3.1.5
 xlrd>=2.0.2
 oletools>=0.60.2
+pillow>=13.0.0
 
 # ========== Database ==========
 SQLAlchemy>=1.4.54,<2.0
