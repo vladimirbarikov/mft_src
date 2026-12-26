@@ -182,9 +182,18 @@ lookup and add upper/lowercase regression tests.
 
 ### Code style & cleanup
 
-- [ ] **Unify dimension parsing between transformer and gbom_parser** (`dags/tasks/transformer.py`, `endpoints/interaction/gbom_parser.py`, 2026-12-15) — two dimension parsers
-  exist: Polars parse_dimensions ('550X380X230' -> 3 Int64 cols) and scalar _parse_dimensions ('550×365×260' -> tuple).
-  Consider sharing one regex/spec when a common utils module appears.
+- [ ] **Unify pagination in legacy display APIs**
+  (`endpoints/display/base_display_api.py`, 2026-12-26) —
+  Older list endpoints return unbounded `.all()` results and do not share `limit`/`offset` validation.
+  Add reusable pagination helpers to `BaseDisplayAPI` using `DEFAULT_PAGE_SIZE` and `MAX_PAGE_SIZE`,
+  migrate applicable list endpoints without changing detail or statistics endpoints,
+  and update response contracts, documentation, frontend consumers and tests.
+
+- [ ] **Unify dimension parsing between transformer and gbom_parser**
+  (`dags/tasks/transformer.py`, `endpoints/interaction/gbom_parser.py`, 2026-12-15) —
+  two dimension parsers exist: Polars parse_dimensions ('550X380X230' -> 3 Int64 cols)
+  and scalar _parse_dimensions ('550×365×260' -> tuple). Consider sharing one regex/spec
+  when a common utils module appears.
 
 - [ ] **Extract `tests/_helpers/rows.py`** (`tests/`, 2026-12-09) — row
   factories (`_active_part_row`, `_history_row`, `_summary_row`, `_bp_details_row`,
