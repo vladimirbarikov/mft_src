@@ -6,11 +6,11 @@ Provides common constants, validation, search, serialization and stock snapshot
 helpers for the upload, display and modify checklist APIs. This module contains
 no Flask application, blueprint or route definitions.
 
-Version: 1.0.0
+Version: 1.0.1
 Compatibility: Python 3.14.4+, SQLAlchemy 1.4.54+, PostgreSQL 13+
 Maintainer: PLD Engineering Center
 Created: 2026-12-22
-Last Modified: 2026-12-22
+Last Modified: 2026-12-26
 License: MIT
 Status: Development
 """
@@ -26,6 +26,7 @@ from config.columns_config import (
     BP_CHECKLIST_BOOLEAN_ANSWER_FIELDS as BOOLEAN_ANSWER_FIELDS,
     BP_CHECKLIST_STOCK_FIELDS as STOCK_FIELDS,
     BP_CHECKLIST_TEXT_ANSWER_FIELDS as TEXT_ANSWER_FIELDS,
+    DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 )
 
 from database.database import (
@@ -64,8 +65,6 @@ VERSION_FILTERS = frozenset(("active", "inactive"))
 SEARCH_STATUSES = CHECKLIST_STATUSES | VERSION_FILTERS
 MAX_STOCK_QUANTITY = Decimal("999999999.999")
 ZERO_STOCK_QUANTITY = Decimal("0")
-DEFAULT_PAGE_SIZE = 100
-MAX_PAGE_SIZE = 500
 
 
 class ChecklistValidationError(ValueError):
