@@ -182,6 +182,18 @@ lookup and add upper/lowercase regression tests.
 
 ### Code style & cleanup
 
+- [ ] **Migrate production plan XLSX export to shared generator**
+  (`endpoints/display/production_plan_display_api.py`, 2026-12-26) —
+  Move production plan workbook settings to `PRODUCTION_PLAN_XLSX_CONFIG` in
+  `config/xlsx_configs.py` and reuse `endpoints/base_xlsx_export.py` for workbook construction.
+  Preserve monthly/yearly response contracts, sheet structure, dynamic day columns and all existing tests.
+
+- [ ] **Migrate checklist XLSX export to shared generator**
+  (`endpoints/display/bp_check_list_display_api.py`, 2026-12-26) —
+  Move checklist-specific workbook settings to `BP_CHECKLIST_XLSX_CONFIG` in
+  `config/xlsx_configs.py` and reuse `endpoints/base_xlsx_export.py` for workbook construction.
+  Preserve the current response and XLSX contracts, dynamic stock rows and all existing tests.
+
 - [ ] **Unify pagination in legacy display APIs**
   (`endpoints/display/base_display_api.py`, 2026-12-26) —
   Older list endpoints return unbounded `.all()` results and do not share `limit`/`offset` validation.
