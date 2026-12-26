@@ -52,3 +52,7 @@ quarantine/
 
 # Ignoring prepare payloads
 /prepare_payload.py
+
+# Ignore confidential logo images but keep the directory in Git
+/config/logo/*
+!/config/logo/.gitkeep
