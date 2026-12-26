@@ -1,3 +1,4 @@
+# pylint: disable=wrong-import-position
 """
 Shared breakpoint notification services for Material Flow Table Database.
 
@@ -14,12 +15,22 @@ License: MIT
 Status: Development
 """
 
+from pathlib import Path
 import re
+import sys
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple, cast
 
 from sqlalchemy import String, and_, desc, func
+
+try:
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+except NameError:
+    PROJECT_ROOT = Path("/opt/airflow")
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from config.columns_config import (
     BP_NOTIFICATION_COPY_FIELDS as NOTIFICATION_COPY_FIELDS,
@@ -1223,3 +1234,26 @@ class BaseBPNotificationAPI(BaseDisplayAPI):
         if notification.source_file is None:
             errors.append("source_file is required before completion")
         return errors
+
+    @staticmethod
+    def parse_version_number(value: Any) -> int:
+        """Require a positive notification version number."""
+        if isinstance(value, bool):
+            raise NotificationValidationError(
+                "version_number must be a positive integer"
+            )
+        if isinstance(value, float) and not value.is_integer():
+            raise NotificationValidationError(
+                "version_number must be a positive integer"
+            )
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError) as exc:
+            raise NotificationValidationError(
+                "version_number must be a positive integer"
+            ) from exc
+        if parsed < 1:
+            raise NotificationValidationError(
+                "version_number must be a positive integer"
+            )
+        return parsed
