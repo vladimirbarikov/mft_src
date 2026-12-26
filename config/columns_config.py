@@ -229,6 +229,12 @@ BP NOTIFICATION CONFIGURATION:
     BP_NOTIFICATION_MANUAL_TEXT_LIMITS: Limits nullable manual strings.
         The section contains no ORM imports and no derived database metadata.
 
+        BP_NOTIFICATION_DOCUMENT_EXTENSIONS: Allowed document extensions by
+        notification document field. Source files are Excel documents;
+        approved and feedback files are PDF documents.
+
+    BP_NOTIFICATION_MAX_DOCUMENT_SIZE: Maximum uploaded document size in bytes.
+
 PRODUCTION PLAN UPLOAD CONFIGURATION:
 
     PRODUCTION_PLAN_FIXED_COLUMNS: Maps fixed Excel headers in row 3
@@ -371,11 +377,11 @@ ARCHITECTURE NOTES:
         bp_interaction_api from raw G-BOM files. Excel column names
         (UPPERCASE lists) are unaffected.
 
-Version: 2.9.0
+Version: 2.10.0
 Compatibility: Python 3.14.4
 Maintainer: PLD Engineering Center
 Created: 2026-02-16
-Last Modified: 2026-12-25
+Last Modified: 2026-12-26
 License: MIT
 Status: Production
 """
@@ -1047,6 +1053,14 @@ BP_NOTIFICATION_MANUAL_TEXT_LIMITS: dict[str, int] = {
     "batch_feedback": 100,
     "body_number_feedback": 100,
 }
+
+BP_NOTIFICATION_DOCUMENT_EXTENSIONS = {
+    "source_file": frozenset((".xlsx", ".xls")),
+    "approved_file": frozenset((".pdf",)),
+    "feedback_file": frozenset((".pdf",)),
+}
+
+BP_NOTIFICATION_MAX_DOCUMENT_SIZE = 5 * 1024 * 1024
 
 
 # ============================================================================
